@@ -1,5 +1,5 @@
 import { lsGet, lsSet, lsDel, esc, shuffle, fmt, sortCatalog, catalogEntry, needsChoices, examId, examFor, EXAMEN_VRAGEN } from "./util.js";
-import { api, serverStatus } from "./api.js";
+import { api, apiUrl, serverStatus } from "./api.js";
 import * as account from "./account.js";
 
 const LETTERS = ["A", "B", "C", "D", "E", "F"];
@@ -75,6 +75,8 @@ function crumbs(items) {
   $("crumbs").innerHTML = items.map(([label, href]) => href ? `<a href="${href}">${esc(label)}</a>` : `<span>${esc(label)}</span>`).join("<span aria-hidden=\"true\">›</span>");
 }
 
+let vorigePagina = "#/";   // voor het contactformulier: waar kwam de bezoeker vandaan?
+
 async function route() {
   clearTimeout(draftTimer);
   saveRun();
@@ -106,6 +108,13 @@ async function route() {
     } else if (page === "examen" && arg) {
       show("viewTest");
       await openExam(decodeURIComponent(arg));
+    } else if (page === "opdracht" && arg) {
+      show("viewTest");
+      await openAssignment(decodeURIComponent(arg));
+    } else if (page === "contact") {
+      const root = page2("Contact", "Contact");
+      const mod = await import("./contact.js");
+      mod.renderContact(root, vorigePagina);
     } else if (page === "beheer") {
       show("viewAdmin");
       crumbs([["Alle hoofdstukken", "#/"], ["Beheer"]]);
@@ -128,10 +137,14 @@ async function route() {
     $("bar").hidden = true;
     message(e.message || String(e), true);
   }
+  if (page !== "contact") vorigePagina = location.hash || "#/";
   window.scrollTo({ top: 0 });
 }
 
 /* ---------- Startpagina ---------- */
+
+const dag = ts => new Date(ts).toLocaleDateString("nl-BE", { weekday: "short", day: "numeric", month: "short" });
+const chapterNames = (ids, cat) => ids.map(id => cat.find(h => h.id === id)).filter(Boolean).map(h => `${h.vak} ${h.nr ? "H" + h.nr : h.titel}`).join(", ");
 
 async function renderHome() {
   const el = $("catalog");
@@ -139,8 +152,11 @@ async function renderHome() {
   const cat = await loadCatalog(true);
   // laatste score per hoofdstuk: van de server als je ingelogd bent, anders uit deze browser
   let last = {};
+  let tasks = [];
   if (account.loggedIn()) {
-    try { for (const r of await account.serverHistory()) if (!last[r.hoofdstuk]) last[r.hoofdstuk] = { s: r.score, n: r.n }; } catch {}
+    const [hist, opdr] = await Promise.all([account.serverHistory().catch(() => []), account.myAssignments().catch(() => [])]);
+    for (const r of hist) if (!last[r.hoofdstuk]) last[r.hoofdstuk] = { s: r.score, n: r.n };
+    tasks = opdr;
   } else {
     const ids = new Set(cat.flatMap(h => [h.id, examId(h.vak, h.graad)]));
     for (const id of ids) { const x = lsGet(`gebuisd.${id}.hist`, [])[0]; if (x) last[id] = { s: x.s, n: x.n || 20 }; }
@@ -148,7 +164,7 @@ async function renderHome() {
   if (!cat.length) { el.innerHTML = `<p class="panel">Er zijn nog geen hoofdstukken. Voeg er een toe.</p>`; return; }
   const byVak = new Map();
   for (const h of cat) { if (!byVak.has(h.vak)) byVak.set(h.vak, []); byVak.get(h.vak).push(h); }
-  el.innerHTML = [...byVak].map(([vak, list]) => `
+  el.innerHTML = taskCards(tasks, cat) + [...byVak].map(([vak, list]) => `
     <section class="vak"><h2>${esc(vak)}</h2><div class="cards">
       ${list.map(h => {
         const best = last[h.id] ? ` · laatste ${last[h.id].s}/${last[h.id].n}` : "";
@@ -160,6 +176,27 @@ async function renderHome() {
       }).join("")}
       ${examCards(vak, list, last)}
     </div></section>`).join("");
+}
+
+// Opdrachten van je leerkracht(en): eerst wat nog moet gebeuren, dan wat de laatste twee weken af is.
+function taskCards(tasks, cat) {
+  const now = Date.now();
+  const recent = 14 * 24 * 3600 * 1000;
+  const todo = tasks.filter(o => !o.gemaakt).sort((a, b) => (a.deadline || Infinity) - (b.deadline || Infinity));
+  const done = tasks.filter(o => o.gemaakt && now - o.aangemaakt < recent);
+  const list = [...todo, ...done].slice(0, 12);
+  if (!list.length) return "";
+  return `<section class="vak opdrachten"><h2>Mijn opdrachten</h2><div class="cards">
+    ${list.map(o => {
+      const late = !o.gemaakt && o.deadline && o.deadline < now;
+      const stat = o.gemaakt ? `gemaakt · beste ${Math.round((o.beste || 0) * 100)}%` : late ? "deadline voorbij" : "nog te maken";
+      return `<a class="card task${o.gemaakt ? " done" : ""}${late ? " late" : ""}" href="#/opdracht/${encodeURIComponent(o.id)}">
+        <span class="k">${esc(o.klas)}${o.deadline ? " · tegen " + esc(dag(o.deadline)) : ""}</span>
+        <b>${esc(o.titel || chapterNames(o.hoofdstukken, cat) || "Opdracht")}</b>
+        <span class="meta">${o.vragen} vragen · ${stat}</span>
+      </a>`;
+    }).join("")}
+  </div></section>`;
 }
 
 // Per jaar met minstens twee hoofdstukken: een testexamen waarin je zelf de hoofdstukken kiest.
@@ -179,15 +216,18 @@ function examCards(vak, list, last) {
 
 /* ---------- Toets ---------- */
 
-let ch = null;      // huidig hoofdstuk (bij een testexamen: de gekozen hoofdstukken samengevoegd)
-let exam = null;    // testexamen: { id, vak, graad, entries } uit de catalogus, anders null
-let state = null;   // huidige toets
+let ch = null;      // huidig hoofdstuk (bij een examen of opdracht: de hoofdstukken samengevoegd)
+let exam = null;    // examen of opdracht: { id, soort, titel, vak, graad, entries, n, vast, deadline, klas }, anders null
+let state = null;   // huidige toets, oefening of reeks flitskaarten
 let tick = null;
 let pendingConfirm = false;
 let draftTimer = null;
 let checking = new Set();   // open vragen die nu verbeterd worden (nieuwe Set per toets)
+let reportOpen = -1;        // vraag waarvan het meldformulier openstaat
 
 const key = k => `gebuisd.${ch.id}.${k}`;
+const OEFEN_VRAGEN = 20;     // hoogstens zoveel vragen bij "mijn fouten" en flitskaarten
+const ONDERDEEL_VRAGEN = 10; // een zwak onderdeel oefenen
 
 function migrateOldKeys() {
   // eerdere versie van de site bewaarde enkel hoofdstuk 3 wiskunde onder deze sleutels
@@ -199,28 +239,71 @@ function migrateOldKeys() {
   lsDel("h3toets.history"); lsDel("h3toets.seen");
 }
 
-// Vragen die je op een ander toestel al kreeg, ook hier overslaan.
-async function syncSeen(c) {
+/* ---------- Al gekregen vragen en fouten (per hoofdstuk, met account ook op de server) ---------- */
+
+const seenKey = id => `gebuisd.${id}.seen`;
+const foutKey = id => `gebuisd.${id}.fout`;
+
+async function syncChapter(c) {
   if (!account.loggedIn()) return;
-  try {
-    const k = `gebuisd.${c.id}.seen`;
-    const remote = await account.getSeen(c.id);
-    lsSet(k, [...new Set([...lsGet(k, []), ...remote])]);
-  } catch {}
+  await Promise.all([
+    // al gekregen: samenvoegen
+    account.getSeen(c.id).then(remote => lsSet(seenKey(c.id), [...new Set([...lsGet(seenKey(c.id), []), ...remote])])).catch(() => {}),
+    // fouten: de server is de waarheid (een vraag die je elders juist had, moet hier ook weg);
+    // staat er op de server nog niets, dan gaan de fouten van dit toestel mee
+    account.getMistakes(c.id).then(remote => {
+      const local = lsGet(foutKey(c.id), []);
+      if (!remote.length && local.length) return account.putMistakes(c.id, local);
+      lsSet(foutKey(c.id), remote);
+    }).catch(() => {})
+  ]);
 }
+
+// Waar komt vraag `id` van het huidige (samengevoegde) hoofdstuk vandaan?
+const srcOf = id => { const q = ch.vragen[id]; return { h: q.src || ch.id, i: q.si ?? id }; };
+
+// Na verbeteren: juist beantwoorde vragen uit de fouten, fout beantwoorde erin.
+function noteMistakes(items) {
+  const per = new Map();
+  for (const { id, right } of items) {
+    const { h, i } = srcOf(id);
+    if (!per.has(h)) per.set(h, new Set(lsGet(foutKey(h), [])));
+    if (right) per.get(h).delete(i); else per.get(h).add(i);
+  }
+  for (const [h, set] of per) {
+    const ids = [...set].slice(-2000);
+    lsSet(foutKey(h), ids);
+    if (account.loggedIn()) account.putMistakes(h, ids).catch(() => {});
+  }
+}
+
+// Fouten van het huidige hoofdstuk (of de gekozen hoofdstukken), als nummers in ch.vragen.
+function mistakeIds() {
+  if (!ch.parts) return lsGet(foutKey(ch.id), []).filter(i => ch.vragen[i]);
+  const out = [];
+  let off = 0;
+  for (const c of ch.parts) { out.push(...lsGet(foutKey(c.id), []).filter(i => c.vragen[i]).map(i => i + off)); off += c.vragen.length; }
+  return out;
+}
+
+// Vragen in de volgorde van de onderdelen (zo krijgt elk onderdeel één kop).
+const byOnderdeel = ids => ids.slice().sort((a, b) => ch.vragen[a].o - ch.vragen[b].o || a - b);
+
+/* ---------- Openen ---------- */
 
 function resume(saved) {
   state = { mode: "mc", open: [], drafts: [], ...saved };
   delete state.done;   // van een eerdere versie
-  showBar(true);
   state.start = Date.now() - (saved.elapsedAtSave || 0) * 1000;
+  if (state.mode === "kaart") { showBar(false); renderCards(); renderHistory(); return; }
+  showBar(true);
   render();
   startTimer();
 }
 
 async function openTest(chapter) {
   ch = chapter;
-  await syncSeen(ch);
+  await syncChapter(ch);
   migrateOldKeys();
   document.title = `${ch.titel} · TEST...123`;
   crumbs([["Alle hoofdstukken", "#/"], [ch.vak], [ch.nr ? "Hoofdstuk " + ch.nr : ch.titel]]);
@@ -234,20 +317,38 @@ async function openTest(chapter) {
   else await showChooser();
 }
 
-/* ---------- Testexamen ---------- */
+/* ---------- Testexamen en opdracht: meerdere hoofdstukken in één toets ---------- */
 
 async function openExam(id) {
   const hash = location.hash;
   const ex = examFor(id, await loadCatalog());
   if (location.hash !== hash) return;   // intussen naar een andere pagina
   if (!ex) throw new Error("Dit examen bestaat niet (meer).");
+  await openMulti({ ...ex, soort: "examen", titel: `Testexamen ${ex.vak}`, n: EXAMEN_VRAGEN, vast: false });
+}
+
+async function openAssignment(oid) {
+  if (!account.loggedIn()) return account.loginFirst(location.hash);
+  const hash = location.hash;
+  const [o, cat] = await Promise.all([account.getAssignment(oid), loadCatalog()]);
+  if (location.hash !== hash) return;
+  const entries = o.hoofdstukken.map(id => cat.find(h => h.id === id)).filter(Boolean);
+  if (!entries.length) throw new Error("De hoofdstukken van deze opdracht staan niet meer op de site.");
+  const vak = [...new Set(entries.map(e => e.vak))].join(", ");
+  await openMulti({
+    id: "opdracht-" + o.id, soort: "opdracht", titel: o.titel || `Opdracht ${chapterNames(o.hoofdstukken, cat)}`,
+    vak, graad: entries[0].graad, entries, n: o.vragen, vast: true, deadline: o.deadline, klas: o.klas
+  });
+}
+
+async function openMulti(ex) {
   exam = ex;
-  ch = { id, vak: ex.vak, graad: ex.graad, nr: "", titel: `Testexamen ${ex.vak}`, examen: true, onderdelen: [], vragen: [] };
-  document.title = `Testexamen ${ex.vak} · TEST...123`;
-  crumbs([["Alle hoofdstukken", "#/"], [ex.vak], ["Testexamen"]]);
-  $("tEyebrow").textContent = [ex.vak, ex.graad, "Testexamen"].filter(Boolean).join(" · ");
-  $("tTitle").textContent = `Testexamen ${ex.vak}`;
-  $("tSub").textContent = `${EXAMEN_VRAGEN} vragen uit de hoofdstukken die je kiest.`;
+  ch = { id: ex.id, vak: ex.vak, graad: ex.graad, nr: "", titel: ex.titel, examen: true, onderdelen: [], vragen: [] };
+  document.title = `${ex.titel} · TEST...123`;
+  crumbs([["Alle hoofdstukken", "#/"], ex.soort === "opdracht" ? ["Opdracht"] : [ex.vak], ...(ex.soort === "examen" ? [["Testexamen"]] : [])]);
+  $("tEyebrow").textContent = (ex.soort === "opdracht" ? [ex.klas, "Opdracht"] : [ex.vak, ex.graad, "Testexamen"]).filter(Boolean).join(" · ");
+  $("tTitle").textContent = ex.titel;
+  $("tSub").textContent = ex.vast ? multiSub(ex.entries) : `${ex.n} vragen uit de hoofdstukken die je kiest.`;
   $("limit").value = lsGet(LS_LIMIT, "0");
 
   // lopend examen hervatten, als de hoofdstukken intussen niet veranderd zijn
@@ -258,7 +359,7 @@ async function openExam(id) {
       if (exam !== ex) return;
       if (parts.every((c, i) => c.vragen.length === saved.chn[i])) {
         ch = mergeChapters(parts);
-        if (saved.ids.every(i => ch.vragen[i])) { examSub(); return resume(saved); }
+        if (saved.ids.every(i => ch.vragen[i])) { $("tSub").textContent = multiSub(parts); return resume(saved); }
       }
     } catch {}
     if (exam !== ex) return;
@@ -266,47 +367,57 @@ async function openExam(id) {
   await showChooser();
 }
 
-// De gekozen hoofdstukken als één "hoofdstuk": elk hoofdstuk wordt een onderdeel. Elke vraag onthoudt
-// uit welk hoofdstuk (src) en met welk nummer (si) ze komt, voor de verbetering door de server.
+// De hoofdstukken als één "hoofdstuk": elk hoofdstuk wordt een onderdeel. Elke vraag onthoudt
+// uit welk hoofdstuk (src) en met welk nummer (si) ze komt, voor de verbetering, de fouten en meldingen.
 function mergeChapters(parts) {
   const vragen = [];
   parts.forEach((c, o) => c.vragen.forEach((q, si) => vragen.push({ ...q, o, src: c.id, si })));
   return {
-    id: exam.id, vak: exam.vak, graad: exam.graad, nr: "", titel: `Testexamen ${exam.vak}`, examen: true,
+    id: exam.id, vak: exam.vak, graad: exam.graad, nr: "", titel: exam.titel, examen: true, n: exam.n,
     parts, chs: parts.map(c => c.id), chn: parts.map(c => c.vragen.length),
     onderdelen: parts.map(c => ({ nr: c.nr ? "H" + c.nr : "", titel: c.titel })),
     vragen
   };
 }
 
-function examSub() {
-  const names = ch.parts.map(c => c.nr ? "H" + c.nr : c.titel);
-  $("tSub").textContent = `${EXAMEN_VRAGEN} vragen uit ${names.length === 1 ? "hoofdstuk" : "de hoofdstukken"} ${names.join(", ")}.`;
+function multiSub(parts) {
+  const vakken = new Set(parts.map(c => c.vak)).size;
+  const names = parts.map(c => `${vakken > 1 ? c.vak + " " : ""}${c.nr ? "H" + c.nr : c.titel}`);
+  const dl = exam.deadline ? ` Maken vóór ${dag(exam.deadline)}.` : "";
+  return `${exam.n} vragen uit ${names.length === 1 ? "hoofdstuk" : "de hoofdstukken"} ${names.join(", ")}.${dl}`;
 }
 
-function examSetupHtml() {
+function multiSetupHtml() {
+  if (exam.vast) {
+    const late = exam.deadline && exam.deadline < Date.now();
+    return `<h2>Deze opdracht gaat over</h2>
+      <ul class="plain">${exam.entries.map(h => `<li><b>${esc(h.vak)} ${esc(h.nr ? "H" + h.nr : "")}</b> ${esc(h.titel)}</li>`).join("")}</ul>
+      <p class="hint">${exam.deadline ? `Maken vóór <b>${esc(dag(exam.deadline))}</b>${late ? " (de deadline is voorbij, maar je kan ze nog maken)" : ""}. ` : ""}Je leerkracht ziet je score.</p>
+      <p class="qerr" id="exErr" role="alert" hidden></p>`;
+  }
   const keuze = lsGet(key("keuze"), null);
   const on = h => !keuze || keuze.includes(h.id);
   return `<h2>Welke hoofdstukken wil je meenemen?</h2>
     <div class="picks">${exam.entries.map(h => `<label class="pick"><input type="checkbox" value="${esc(h.id)}"${on(h) ? " checked" : ""}>
       <span><b>${esc(h.nr ? "Hoofdstuk " + h.nr : h.titel)}</b>${h.nr ? ` ${esc(h.titel)}` : ""}<small>${h.vragen} vragen in de vragenbank</small></span></label>`).join("")}</div>
-    <p class="hint">Het examen telt ${EXAMEN_VRAGEN} vragen. Een hoofdstuk met meer vragen in de vragenbank krijgt er meer.</p>
+    <p class="hint">Het examen telt ${exam.n} vragen. Een hoofdstuk met meer vragen in de vragenbank krijgt er meer.</p>
     <p class="qerr" id="exErr" role="alert" hidden></p>`;
 }
 
-async function startExam(mode) {
+// Gekozen hoofdstukken laden en dan een toets (mode), "mijn fouten" of flitskaarten starten.
+async function startMulti(mode, oefen) {
   const box = $("test");
-  const ids = [...box.querySelectorAll(".picks input:checked")].map(i => i.value);
+  const ids = exam.vast ? exam.entries.map(h => h.id) : [...box.querySelectorAll(".picks input:checked")].map(i => i.value);
   const err = $("exErr");
   if (!ids.length) { err.textContent = "Kies minstens één hoofdstuk."; err.hidden = false; return; }
-  lsSet(key("keuze"), ids);
+  if (!exam.vast) lsSet(key("keuze"), ids);
   const ex = exam;
   const controls = [...box.querySelectorAll("button, input")];
   controls.forEach(b => { b.disabled = true; });
   let parts;
   try {
     parts = await Promise.all(ids.map(loadChapter));
-    await Promise.all(parts.map(syncSeen));
+    await Promise.all(parts.map(syncChapter));
   } catch (e) {
     if (exam !== ex) return;
     controls.forEach(b => { b.disabled = false; });
@@ -316,48 +427,77 @@ async function startExam(mode) {
   }
   if (exam !== ex || state) return;
   ch = mergeChapters(parts);
-  examSub();
-  newTest(mode);
+  $("tSub").textContent = multiSub(parts);
+  if (!oefen) return newTest(mode);
+  if (oefen === "kaart") return newCards();
+  const fouten = mistakeIds();
+  if (!fouten.length) {
+    controls.forEach(b => { b.disabled = false; });
+    err.textContent = "Je hebt nog geen fouten in deze hoofdstukken. Vragen die je fout beantwoordt, komen hier.";
+    err.hidden = false;
+    return;
+  }
+  newTest(lastMode(), byOnderdeel(shuffle(fouten).slice(0, OEFEN_VRAGEN)), "fouten");
 }
+
+/* ---------- Keuze bij het begin ---------- */
 
 function showBar(on) {
   $("bar").hidden = !on;
   document.body.classList.toggle("has-bar", on);
 }
 
-// Bij elke nieuwe toets: kiezen tussen meerkeuze en zelf antwoorden.
+let canGrade = false;   // kan de server open antwoorden verbeteren?
+const lastMode = () => canGrade ? lsGet(LS_MODE, "mc") : "mc";
+
+// Bij elke nieuwe toets: meerkeuze of zelf antwoorden, of oefenen (fouten, flitskaarten).
 async function showChooser() {
   const c = ch;
   clearInterval(tick);
   clearTimeout(draftTimer);
   if (ch) lsDel(key("run"));
   state = null;
+  reportOpen = -1;
   checking = new Set();
-  // zonder server (of zonder sleutel om te verbeteren) kan er niets verbeterd worden: meteen meerkeuze
   const s = await serverStatus();
   if (ch !== c || state) return;   // intussen naar een ander hoofdstuk of al een toets gestart
-  if (!s.verbeteren && !exam) return newTest("mc");
+  canGrade = !!s.verbeteren;
   showBar(false);
   $("result").hidden = true;
   $("timer").textContent = "0:00";
   $("timer").classList.remove("warn");
   const last = lsGet(LS_MODE, "mc");
-  const wat = exam ? "het examen" : "deze toets";
-  // zonder verbeteren (geen server): enkel meerkeuze; bij een examen eerst de hoofdstukken kiezen
-  const modes = s.verbeteren ? `<div class="modes">
+  const wat = !exam ? "deze toets" : exam.soort === "opdracht" ? "de opdracht" : "het examen";
+  // zonder verbeteren (geen server): enkel meerkeuze
+  const modes = canGrade ? `<div class="modes">
       <button type="button" class="mode${last === "mc" ? " last" : ""}" data-mode="mc"><b>Meerkeuze</b><span>Kies telkens uit enkele antwoorden. Na het indienen zie je wat juist was.</span></button>
       <button type="button" class="mode${last === "open" ? " last" : ""}" data-mode="open"><b>Zelf antwoorden</b><span>Typ bij elke vraag zelf je antwoord en krijg meteen verbetering. Een paar vragen hebben toch keuzes.</span></button>
-    </div>` : `<div class="row"><button type="button" class="btn primary" data-mode="mc">Start het examen</button></div>`;
+    </div>` : `<div class="row"><button type="button" class="btn primary" data-mode="mc">Start ${wat}</button></div>`;
+  // oefenen telt niet mee voor de scores; niet bij een opdracht (die is een toets voor de leerkracht)
+  let oefen = "";
+  if (!exam || exam.soort === "examen") {
+    const nf = exam ? -1 : mistakeIds().length;
+    const foutTekst = nf === 0 ? "Nog geen fouten. Vragen die je fout beantwoordt, komen hier terug."
+      : `Opnieuw de vragen die je fout had${exam ? " in de gekozen hoofdstukken" : ""}. Beantwoord je een vraag juist, dan verdwijnt ze uit de lijst.`;
+    oefen = `<h2 class="oefen-h">Oefenen <span class="muted">· telt niet mee voor je scores</span></h2>
+      <div class="modes">
+        <button type="button" class="mode" data-oefen="fouten"${nf === 0 ? " disabled" : ""}><b>Mijn fouten${nf > 0 ? ` (${nf})` : ""}</b><span>${foutTekst}</span></button>
+        <button type="button" class="mode" data-oefen="kaart"><b>Flitskaarten</b><span>Lees de vraag, denk aan het antwoord en draai de kaart om. Wat je nog niet wist, komt terug.</span></button>
+      </div>`;
+  }
   $("test").innerHTML = `<div class="panel chooser">
-    ${exam ? examSetupHtml() : ""}
-    ${s.verbeteren ? `<h2>Hoe wil je ${wat} maken?</h2>` : ""}
+    ${exam ? multiSetupHtml() : ""}
+    ${canGrade ? `<h2>Hoe wil je ${wat} maken?</h2>` : ""}
     ${modes}
+    ${oefen}
   </div>`;
   renderHistory();
   if (!exam) $("test").querySelector(".mode.last")?.focus({ preventScroll: true });
 }
 
-// Verdeel de 20 vragen over de onderdelen, in verhouding tot hun aantal vragen in de bank
+/* ---------- Vragen kiezen ---------- */
+
+// Verdeel de vragen over de onderdelen, in verhouding tot hun aantal vragen in de bank
 // (elk onderdeel minstens 1, nooit meer dan het heeft).
 export function allocate(counts, total = VRAGEN_PER_TOETS) {
   const sum = counts.reduce((a, b) => a + b, 0);
@@ -374,6 +514,7 @@ export function allocate(counts, total = VRAGEN_PER_TOETS) {
   while (diff < 0) {  // te veel (door het minimum van 1): neem af van wie het verst boven zijn aandeel zit
     let best = -1;
     alloc.forEach((a, i) => { if (a > 1 && (best < 0 || a - share[i] > alloc[best] - share[best])) best = i; });
+    if (best < 0) break;
     alloc[best]--; diff++;
   }
   return alloc;
@@ -381,7 +522,7 @@ export function allocate(counts, total = VRAGEN_PER_TOETS) {
 
 // Kies `total` vragen uit hoofdstuk c, verdeeld over zijn onderdelen; vragen die je al kreeg, eerst overslaan.
 function pickFrom(c, total) {
-  const k = `gebuisd.${c.id}.seen`;
+  const k = seenKey(c.id);
   let seen = lsGet(k, []).filter(i => c.vragen[i]);
   let picked = [];
   const ids = c.onderdelen.map((_, sec) => c.vragen.map((q, i) => q.o === sec ? i : -1).filter(i => i >= 0));
@@ -403,23 +544,39 @@ function pickFrom(c, total) {
   return picked;
 }
 
-// Testexamen: de vragen over de hoofdstukken verdelen naar het aantal vragen in hun vragenbank.
+// Examen of opdracht: de vragen over de hoofdstukken verdelen naar het aantal vragen in hun vragenbank.
 // De gekozen vragen tellen ook als "al gekregen" voor de gewone toets van dat hoofdstuk.
-function pickExam() {
-  const alloc = allocate(ch.parts.map(c => c.vragen.length), EXAMEN_VRAGEN);
+function pickMulti(total) {
+  const alloc = allocate(ch.parts.map(c => c.vragen.length), total);
   const out = [];
   let off = 0;
   ch.parts.forEach((c, i) => { out.push(...pickFrom(c, alloc[i]).map(x => x + off)); off += c.vragen.length; });
   return out;
 }
 
-function newTest(mode = "mc") {
-  const ids = ch.examen ? pickExam() : pickFrom(ch, VRAGEN_PER_TOETS);
-  lsSet(LS_MODE, mode);
+const pickQuestions = total => ch.parts ? pickMulti(total) : pickFrom(ch, total);
+
+// Eén zwak onderdeel oefenen: eerst je fouten uit dat onderdeel, aangevuld met andere vragen eruit.
+function pickSection(sec) {
+  const all = ch.vragen.map((q, i) => q.o === sec ? i : -1).filter(i => i >= 0);
+  const fout = new Set(mistakeIds());
+  const first = shuffle(all.filter(i => fout.has(i)));
+  const rest = shuffle(all.filter(i => !fout.has(i)));
+  return first.concat(rest).slice(0, ONDERDEEL_VRAGEN).sort((a, b) => a - b);
+}
+
+/* ---------- Toets (ook "mijn fouten" en een onderdeel oefenen) ---------- */
+
+// oefen: null (toets, telt mee), "fouten" of "onderdeel" (oefening, telt niet mee)
+function newTest(mode = "mc", ids = null, oefen = null) {
+  ids = ids || pickQuestions(ch.n || VRAGEN_PER_TOETS);
+  if (!oefen) lsSet(LS_MODE, mode);
   checking = new Set();
+  reportOpen = -1;
   showBar(true);
   state = {
     mode,
+    oefen,
     open: ids.map(() => null),     // zelf antwoorden: { t: antwoord, ok, fb: feedback }
     drafts: ids.map(() => ""),
     ids,
@@ -428,13 +585,21 @@ function newTest(mode = "mc") {
     submitted: false,
     start: Date.now(),
     elapsed: 0,
-    limit: Number($("limit").value) || 0,
-    ...(ch.examen ? { chs: ch.chs, chn: ch.chn } : {})
+    limit: oefen ? 0 : Number($("limit").value) || 0,
+    ...(ch.parts ? { chs: ch.chs, chn: ch.chn } : {})
   };
   saveRun();
   render();
   startTimer();
   window.scrollTo({ top: 0 });
+}
+
+function startOefen(kind, sec) {
+  if (kind === "kaart") return newCards();
+  if (kind === "onderdeel") return newTest(lastMode(), pickSection(sec), "onderdeel");
+  const fouten = mistakeIds();
+  if (fouten.length) newTest(lastMode(), byOnderdeel(shuffle(fouten).slice(0, OEFEN_VRAGEN)), "fouten");
+  else showChooser();
 }
 
 function saveRun() {
@@ -465,8 +630,11 @@ function startTimer() { clearInterval(tick); updateTimer(); tick = setInterval(u
 
 function secLabel(s) { return ch.onderdelen[s].nr || (ch.examen ? "•" : String(s + 1)); }
 
+const OEFEN_LABEL = { fouten: "Mijn fouten oefenen", onderdeel: "Onderdeel oefenen" };
+
 function render() {
-  let html = "";
+  if (state.mode === "kaart") return renderCards();
+  let html = state.oefen ? `<p class="panel oefenband"><b>${OEFEN_LABEL[state.oefen]}</b> · telt niet mee voor je scores</p>` : "";
   let lastSec = -1;
   state.ids.forEach((id, qi) => {
     const q = ch.vragen[id];
@@ -525,11 +693,13 @@ function qHtml(qi) {
     let body = esc(o?.fb || "");
     if (isOpen(qi) && chosen !== 0) body += `${body ? " " : ""}Juist antwoord: <strong>${esc(q.a[0])}</strong>.`;
     html += `<p class="expl"><b>${lead}</b>${body}${body && q.u ? "<br>" : ""}${esc(q.u)}</p>`;
+    html += reportHtml(qi);
   }
   return html + "</div>";
 }
 
 function rerenderQ(qi) {
+  if (state?.mode === "kaart") return renderCards();
   const el = $("q" + qi);
   if (el) el.outerHTML = qHtml(qi);
 }
@@ -547,8 +717,9 @@ async function checkOpen(qi) {
   busy.add(qi);
   rerenderQ(qi);
   try {
-    const q = ch.vragen[id];
-    const r = await api("/verbeter", { method: "POST", body: { hoofdstuk: q.src || ch.id, index: q.si ?? id, vraag: q.v, antwoord } });
+    const { h, i } = srcOf(id);
+    // ingelogd: de login meesturen, zodat de limiet per leerling telt en niet die van het hele schoolnetwerk
+    const r = await api("/verbeter", { method: "POST", auth: account.loggedIn(), body: { hoofdstuk: h, index: i, vraag: ch.vragen[id].v, antwoord } });
     busy.delete(qi);
     if (state !== run || state.submitted) return;
     state.open[qi] = { t: antwoord, ok: !!r.juist, fb: r.feedback || "" };
@@ -571,6 +742,7 @@ async function checkOpen(qi) {
 function score() { return state.answers.filter(a => a === 0).length; }
 
 function updateProgress() {
+  if (state.mode === "kaart") return;
   const done = state.answers.filter(a => a !== null).length;
   const total = state.ids.length;
   $("progText").textContent = state.submitted ? `Ingediend · ${score()} van ${total} juist` : `${done} van ${total} beantwoord`;
@@ -598,8 +770,12 @@ function renderResult() {
     state.ids.forEach((id, qi) => { if (ch.vragen[id].o === sec) { tot++; if (state.answers[qi] === 0) ok++; } });
     if (tot) secs += `<div><b>${ok}/${tot}</b>${esc(secLabel(sec))} ${esc(o.titel)}</div>`;
   });
+  const left = state.oefen ? mistakeIds().length : 0;
+  const extra = state.oefen === "fouten" ? ` ${left ? `Nog ${left} vraag${left === 1 ? "" : "en"} bij je fouten.` : "Al je fouten zijn weggewerkt!"}`
+    : state.oefen ? " Deze oefening telt niet mee voor je scores." : "";
   box.innerHTML = `<div class="big">${s}<small>/${n}</small></div>
-    <div><p><strong>${verdict(s, n)}</strong></p><p class="sub">Tijd: ${fmt(state.elapsed)}${state.timedOut ? " · de tijd was om" : ""}. ${state.mode === "open" ? "Bij elke vraag staat het juiste antwoord, met uitleg." : "De juiste antwoorden staan in het groen, met uitleg."}</p></div>
+    <div><p><strong>${verdict(s, n)}</strong></p><p class="sub">Tijd: ${fmt(state.elapsed)}${state.timedOut ? " · de tijd was om" : ""}. ${state.mode === "open" ? "Bij elke vraag staat het juiste antwoord, met uitleg." : "De juiste antwoorden staan in het groen, met uitleg."}${extra}</p>
+    ${!state.oefen && s < n && (!exam || exam.soort === "examen") ? `<p style="margin:8px 0 0"><button type="button" class="btn small" data-oefen="fouten">Oefen je fouten</button></p>` : ""}</div>
     <div class="bysec">${secs}</div>`;
   box.hidden = false;
 }
@@ -619,19 +795,23 @@ function submit(force) {
   if (state.limit) state.elapsed = Math.min(state.elapsed, state.limit * 60);
   state.timedOut = !!force;
   state.submitted = true;
-  const onderdelen = ch.onderdelen.map((o, sec) => {
-    let ok = 0, tot = 0;
-    state.ids.forEach((id, qi) => { if (ch.vragen[id].o === sec) { tot++; if (state.answers[qi] === 0) ok++; } });
-    return [o.nr || (ch.examen ? o.titel.slice(0, 10) : String(sec + 1)), ok, tot];
-  }).filter(o => o[2]);
-  const entry = { d: Date.now(), s: score(), n: state.ids.length, t: Math.round(state.elapsed), o: onderdelen, m: state.mode };
-  const hist = lsGet(key("hist"), []);
-  hist.unshift(entry);
-  lsSet(key("hist"), hist.slice(0, 30));
-  if (account.loggedIn()) {
-    // naar je account; lukt dat niet (geen internet), dan later opnieuw
-    const r = { hoofdstuk: ch.id, datum: entry.d, score: entry.s, n: entry.n, tijd: entry.t, onderdelen };
-    account.saveResult(r).then(renderHistory).catch(() => { const q = lsGet(LS_QUEUE, []); q.push(r); lsSet(LS_QUEUE, q); });
+  // fouten bijwerken: enkel beantwoorde vragen (een open gelaten vraag zegt niets)
+  noteMistakes(state.ids.map((id, qi) => ({ id, a: state.answers[qi] })).filter(x => x.a !== null).map(x => ({ id: x.id, right: x.a === 0 })));
+  if (!state.oefen) {
+    const onderdelen = ch.onderdelen.map((o, sec) => {
+      let ok = 0, tot = 0;
+      state.ids.forEach((id, qi) => { if (ch.vragen[id].o === sec) { tot++; if (state.answers[qi] === 0) ok++; } });
+      return [o.nr || (ch.examen ? o.titel.slice(0, 10) : String(sec + 1)), ok, tot];
+    }).filter(o => o[2]);
+    const entry = { d: Date.now(), s: score(), n: state.ids.length, t: Math.round(state.elapsed), o: onderdelen, m: state.mode };
+    const hist = lsGet(key("hist"), []);
+    hist.unshift(entry);
+    lsSet(key("hist"), hist.slice(0, 30));
+    if (account.loggedIn()) {
+      // naar je account; lukt dat niet (geen internet), dan later opnieuw
+      const r = { hoofdstuk: ch.id, datum: entry.d, score: entry.s, n: entry.n, tijd: entry.t, onderdelen };
+      account.saveResult(r).then(renderHistory).catch(() => { const q = lsGet(LS_QUEUE, []); q.push(r); lsSet(LS_QUEUE, q); });
+    }
   }
   saveRun();
   render();
@@ -649,6 +829,125 @@ async function flushQueue() {
   lsSet(LS_QUEUE, rest);
 }
 
+/* ---------- Flitskaarten ---------- */
+
+// Een reeks kaarten: vraag, omdraaien, "wist ik" of "wist ik niet". Wat je niet wist, komt achteraan terug
+// tot je het weet. De eerste keer telt voor je fouten. Telt niet mee voor je scores.
+function newCards() {
+  const ids = byOnderdeel(pickQuestions(OEFEN_VRAGEN));
+  reportOpen = -1;
+  clearInterval(tick);
+  showBar(false);
+  $("result").hidden = true;
+  $("timer").textContent = "–";
+  state = {
+    mode: "kaart", oefen: "kaart", ids,
+    orders: ids.map(i => shuffle(ch.vragen[i].a.map((_, k) => k))),
+    answers: ids.map(() => null),
+    queue: ids.map((_, qi) => qi), tries: ids.map(() => 0), meteen: 0, flipped: false,
+    submitted: false, start: Date.now(), elapsed: 0, limit: 0,
+    ...(ch.parts ? { chs: ch.chs, chn: ch.chn } : {})
+  };
+  saveRun();
+  renderCards();
+  renderHistory();
+  window.scrollTo({ top: 0 });
+}
+
+function renderCards() {
+  const n = state.ids.length;
+  if (!state.queue.length) {
+    $("test").innerHTML = `<div class="panel flash">
+      <h2>Klaar met deze kaarten</h2>
+      <p>Je wist er <b>${state.meteen} van de ${n}</b> meteen.${state.meteen < n ? " Die andere staan nu bij je fouten, zodat je ze later nog eens kan oefenen." : ""}</p>
+      <div class="row"><button type="button" class="btn primary" data-cards="meer">Nieuwe kaarten</button><button type="button" class="btn" data-cards="stop">Terug</button></div>
+    </div>`;
+    $("test").querySelector("[data-cards=meer]").focus({ preventScroll: true });
+    return;
+  }
+  const qi = state.queue[0];
+  const q = ch.vragen[state.ids[qi]];
+  const known = n - new Set(state.queue).size;
+  const choices = needsChoices(q)
+    ? `<ul class="fopts">${state.orders[qi].map((oi, pos) => `<li class="${state.flipped && oi === 0 ? "ok" : ""}"><span class="letter">${LETTERS[pos]}</span>${esc(q.a[oi])}</li>`).join("")}</ul>` : "";
+  $("test").innerHTML = `<div class="panel flash">
+    <div class="fmeta"><span>${esc(secLabel(q.o))} ${esc(ch.onderdelen[q.o].titel)}</span><span>${known} van ${n} gekend${state.tries[qi] ? " · nog eens" : ""}</span></div>
+    <div class="fprog"><i style="width:${known / n * 100}%"></i></div>
+    <div class="fcard${state.flipped ? " flipped" : ""}" id="q${qi}">
+      <p class="qtext">${esc(q.v)}</p>
+      ${choices}
+      ${state.flipped ? `<div class="fback">${needsChoices(q) ? "" : `<p class="fans">${esc(q.a[0])}</p>`}${q.u ? `<p class="u">${esc(q.u)}</p>` : ""}</div>${reportHtml(qi)}` : ""}
+    </div>
+    <div class="row fbtns">${state.flipped
+      ? `<button type="button" class="btn primary" data-know="1">Wist ik</button><button type="button" class="btn" data-know="0">Wist ik niet</button>`
+      : `<button type="button" class="btn primary" data-flip>Toon het antwoord</button>`}
+      <span class="muted fkeys">${state.flipped ? "toets J of N" : "of druk op spatie"}</span></div>
+  </div>`;
+  if (reportOpen < 0) $("test").querySelector(".fbtns .btn")?.focus({ preventScroll: true });
+}
+
+function flipCard() { if (state?.mode === "kaart" && !state.flipped && state.queue.length) { state.flipped = true; saveRun(); renderCards(); } }
+
+function knowCard(yes) {
+  if (state?.mode !== "kaart" || !state.flipped) return;
+  const qi = state.queue.shift();
+  if (!state.tries[qi]) {
+    if (yes) state.meteen++;
+    noteMistakes([{ id: state.ids[qi], right: yes }]);
+  }
+  state.tries[qi]++;
+  if (!yes) state.queue.push(qi);
+  state.flipped = false;
+  reportOpen = -1;
+  saveRun();
+  renderCards();
+}
+
+/* ---------- Een vraag melden die niet klopt ---------- */
+
+const LS_GEMELD = "gebuisd.gemeld";
+const reportKey = qi => { const { h, i } = srcOf(state.ids[qi]); return `${h}:${i}`; };
+
+function reportHtml(qi) {
+  if (!apiUrl()) return "";
+  if (lsGet(LS_GEMELD, []).includes(reportKey(qi))) return `<p class="report muted">Bedankt, je melding is doorgestuurd.</p>`;
+  if (reportOpen !== qi) return `<p class="report"><button type="button" class="linkbtn" data-report="${qi}">Klopt deze vraag niet?</button></p>`;
+  return `<div class="reportform" data-rf="${qi}">
+    <p><b>Wat klopt er niet?</b></p>
+    <label><input type="radio" name="reden${qi}" value="antwoord" checked> Het juiste antwoord is fout</label>
+    <label><input type="radio" name="reden${qi}" value="onduidelijk"> De vraag is onduidelijk</label>
+    <label><input type="radio" name="reden${qi}" value="andere"> Iets anders</label>
+    <textarea rows="2" maxlength="500" placeholder="Toelichting (mag leeg)" aria-label="Toelichting"></textarea>
+    <div class="row"><button type="button" class="btn small primary" data-sendreport="${qi}">Versturen</button><button type="button" class="btn small" data-report="-1">Annuleren</button></div>
+    <p class="qerr" role="alert" hidden></p>
+  </div>`;
+}
+
+async function sendReport(qi, btn) {
+  const form = btn.closest(".reportform");
+  const err = form.querySelector(".qerr");
+  const id = state.ids[qi];
+  const { h, i } = srcOf(id);
+  const run = state;
+  btn.disabled = true;
+  try {
+    await api("/melding", { method: "POST", body: {
+      hoofdstuk: h, index: i, vraag: ch.vragen[id].v,
+      reden: form.querySelector("input:checked")?.value || "andere", opmerking: form.querySelector("textarea").value.trim()
+    } });
+    lsSet(LS_GEMELD, [...lsGet(LS_GEMELD, []), `${h}:${i}`].slice(-500));
+    if (state !== run) return;
+    reportOpen = -1;
+    rerenderQ(qi);
+  } catch (e) {
+    btn.disabled = false;
+    err.textContent = e.message || "Versturen lukt nu even niet.";
+    err.hidden = false;
+  }
+}
+
+/* ---------- Historiek en zwakke punten ---------- */
+
 let histReq = 0;
 async function renderHistory() {
   const el = $("hist");
@@ -664,7 +963,7 @@ async function renderHistory() {
       el.dataset.loaded = id;
       if (!list.length) { el.innerHTML = `<h3>Jouw scores</h3><p class="empty">Nog geen toetsen ingediend met je account. Na het indienen verschijnt je score hier, op elk toestel.</p>`; return; }
       const avg = list.reduce((a, r) => a + r.score / r.n, 0) / list.length * 100;
-      el.innerHTML = `<h3>Jouw scores <span class="muted" style="font-weight:400;font-size:14px">· gemiddeld ${Math.round(avg)}% over ${list.length} toets${list.length > 1 ? "en" : ""}</span></h3>
+      el.innerHTML = weakHtml(list.map(r => r.onderdelen)) + `<h3>Jouw scores <span class="muted" style="font-weight:400;font-size:14px">· gemiddeld ${Math.round(avg)}% over ${list.length} toets${list.length > 1 ? "en" : ""}</span></h3>
         <ol>${list.slice(0, 10).map(r => histRow(r.datum, r.score, r.n, r.tijd)).join("")}</ol>
         <p style="margin:10px 0 0"><a class="linkbtn" href="#/mijn">Al mijn resultaten</a></p>`;
       return;
@@ -683,8 +982,26 @@ async function renderHistory() {
   const pct = h => h.s / (h.n || 20);
   const avg = hist.reduce((a, h) => a + pct(h), 0) / hist.length * 100;
   const rows = hist.slice(0, 10).map(h => histRow(h.d, h.s, h.n || 20, h.t)).join("");
-  el.innerHTML = `<h3>Jouw scores <span class="muted" style="font-weight:400;font-size:14px">· gemiddeld ${Math.round(avg)}% over ${hist.length} toets${hist.length > 1 ? "en" : ""} op dit toestel</span></h3><ol>${rows}</ol>
+  el.innerHTML = weakHtml(hist.map(h => h.o || [])) + `<h3>Jouw scores <span class="muted" style="font-weight:400;font-size:14px">· gemiddeld ${Math.round(avg)}% over ${hist.length} toets${hist.length > 1 ? "en" : ""} op dit toestel</span></h3><ol>${rows}</ol>
     <p style="margin:10px 0 0"><button type="button" class="linkbtn" id="clearHist">Scores wissen</button></p>${loginHint}`;
+}
+
+// Zwakke punten: score per onderdeel over je laatste 10 toetsen van dit hoofdstuk (per onderdeel [nr, juist, totaal]).
+// Toont de (hoogstens 3) onderdelen onder 80% met minstens 3 vragen, met een knop om ze te oefenen.
+function weakHtml(lists) {
+  if (ch.examen || (state && !state.submitted)) return "";
+  const per = new Map();
+  for (const list of lists.slice(0, 10)) for (const [nr, ok, tot] of list || []) {
+    const x = per.get(nr) || { ok: 0, tot: 0 };
+    x.ok += ok; x.tot += tot; per.set(nr, x);
+  }
+  const weak = [...per].map(([nr, x]) => ({ nr, sec: ch.onderdelen.findIndex((o, s) => (o.nr || String(s + 1)) === nr), p: x.ok / x.tot, tot: x.tot }))
+    .filter(w => w.sec >= 0 && w.tot >= 3 && w.p < 0.8).sort((a, b) => a.p - b.p).slice(0, 3);
+  if (!weak.length) return "";
+  return `<div class="weak"><h3>Hier scoor je het zwakst</h3>
+    <ul>${weak.map(w => `<li><span><b>${esc(secLabel(w.sec))}</b> ${esc(ch.onderdelen[w.sec].titel)}</span><span class="hb"><i style="width:${w.p * 100}%"></i></span><b>${Math.round(w.p * 100)}%</b>
+      <button type="button" class="btn small" data-oefen="onderdeel" data-sec="${w.sec}">Oefen</button></li>`).join("")}</ul>
+    <p class="hint">Op basis van je laatste toetsen. Oefenen telt niet mee voor je scores.</p></div>`;
 }
 
 function histRow(ts, s, n, t) {
@@ -695,10 +1012,37 @@ function histRow(ts, s, n, t) {
 
 /* ---------- Events ---------- */
 
+function onOefen(btn) {
+  const kind = btn.dataset.oefen;
+  if (exam && !state) return startMulti(null, kind);   // op het keuzescherm: eerst de aangevinkte hoofdstukken laden
+  clearInterval(tick);
+  if (ch) lsDel(key("run"));
+  state = null;
+  startOefen(kind, Number(btn.dataset.sec));
+}
+
 $("test").addEventListener("click", e => {
   const m = e.target.closest("[data-mode]");
-  if (m) { if (exam) startExam(m.dataset.mode); else newTest(m.dataset.mode); return; }
+  if (m) { if (exam) startMulti(m.dataset.mode); else newTest(m.dataset.mode); return; }
+  const oe = e.target.closest("[data-oefen]");
+  if (oe) { onOefen(oe); return; }
   if (e.target.closest(".picks")) { const err = $("exErr"); if (err) err.hidden = true; return; }
+  const rp = e.target.closest("[data-report]");
+  if (rp && state) {
+    const prev = reportOpen;
+    reportOpen = Number(rp.dataset.report);
+    if (prev >= 0 && prev !== reportOpen) rerenderQ(prev);
+    rerenderQ(reportOpen >= 0 ? reportOpen : prev);
+    $("test").querySelector(".reportform textarea")?.focus({ preventScroll: true });
+    return;
+  }
+  const sr = e.target.closest("[data-sendreport]");
+  if (sr) { sendReport(Number(sr.dataset.sendreport), sr); return; }
+  if (e.target.closest("[data-flip]")) { flipCard(); return; }
+  const kn = e.target.closest("[data-know]");
+  if (kn) { knowCard(kn.dataset.know === "1"); return; }
+  const cd = e.target.closest("[data-cards]");
+  if (cd) { if (cd.dataset.cards === "meer") newCards(); else showChooser(); return; }
   const c = e.target.closest("[data-check]");
   if (c) { checkOpen(Number(c.dataset.check)); return; }
   const b = e.target.closest(".opt");
@@ -738,13 +1082,24 @@ $("test").addEventListener("keydown", e => {
   e.preventDefault();
   checkOpen(Number(ta.dataset.q));
 });
+// flitskaarten: spatie draait om, J = wist ik, N = wist ik niet (niet tijdens typen in het meldformulier)
+document.addEventListener("keydown", e => {
+  if (state?.mode !== "kaart" || $("viewTest").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest("textarea, input, select")) return;
+  if (!state.flipped && e.key === " " && !e.target.closest("button:not([data-flip])")) { e.preventDefault(); flipCard(); }
+  else if (state.flipped && /^[jJ]$/.test(e.key)) knowCard(true);
+  else if (state.flipped && /^[nN]$/.test(e.key)) knowCard(false);
+});
 $("submitBtn").addEventListener("click", () => { if (!state) return; if (state.submitted) showChooser(); else submit(false); });
 $("newBtn").addEventListener("click", showChooser);
 $("limit").addEventListener("change", e => {
   lsSet(LS_LIMIT, e.target.value);
-  if (state && !state.submitted) { state.limit = Number(e.target.value) || 0; saveRun(); updateTimer(); }
+  if (state && !state.submitted && !state.oefen) { state.limit = Number(e.target.value) || 0; saveRun(); updateTimer(); }
 });
+$("result").addEventListener("click", e => { const oe = e.target.closest("[data-oefen]"); if (oe) onOefen(oe); });
 $("hist").addEventListener("click", e => {
+  const oe = e.target.closest("[data-oefen]");
+  if (oe) { onOefen(oe); return; }
   if (e.target.id !== "clearHist") return;
   if (e.target.dataset.armed) { lsSet(key("hist"), []); renderHistory(); }
   else { e.target.dataset.armed = "1"; e.target.textContent = "Klik nogmaals om alle scores te wissen"; }

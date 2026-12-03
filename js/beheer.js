@@ -1,7 +1,8 @@
 // Beheer (enkel admin, met wachtwoord):
 //  - voorstellen van bezoekers bekijken en er met Claude een vragenbank van laten maken
 //  - vragen nakijken en het hoofdstuk online zetten (de server commit naar GitHub)
-//  - bestaande hoofdstukken bewerken of verwijderen
+//  - bestaande hoofdstukken bewerken of verwijderen, vragen aanpassen
+//  - meldingen van bezoekers over vragen die niet kloppen, en berichten via het contactformulier
 //  - instellingen: Claude-sleutel, GitHub-token, repo en branch (staan enkel op de server)
 import { lsGet, lsSet, lsDel, esc, chapterId, validateChapter, serializeChapter, taakLoopt } from "./util.js";
 import { loadCatalog, clearCatalogCache, LS_LOCAL } from "./app.js";
@@ -10,6 +11,8 @@ import { api, apiUrl, session, setSession, logout, ApiFout } from "./api.js";
 const LS_DRAFT = "gebuisd.draft";
 
 let root, draft = null;
+let editQ = -1;      // vraag die nu aangepast wordt in Nakijken
+let focusQ = -1;     // vraag die na het openen van een melding in beeld moet komen
 let pollTimer = null;   // kijkt regelmatig of lopende opdrachten klaar zijn
 const POLL_MS = 20000;
 
@@ -50,6 +53,8 @@ export async function renderAdmin(el) {
       <div class="row"><p class="sub" style="flex:1">Ingelogd als beheerder.</p><button class="btn small" type="button" id="logoutBtn">Uitloggen</button></div>
     </header>
     <section class="panel form" id="proposals"><h2>Voorstellen</h2><p class="sub"><span class="spin"></span>Laden…</p></section>
+    <section class="panel form" id="messages"><h2>Berichten</h2><p class="sub"><span class="spin"></span>Laden…</p></section>
+    <section class="panel form" id="reports"><h2>Meldingen</h2><p class="sub"><span class="spin"></span>Laden…</p></section>
     <section class="panel form" id="review" hidden></section>
     <section class="panel form" id="existing"><h2>Hoofdstukken</h2><p class="sub"><span class="spin"></span>Laden…</p></section>
     <section class="panel form" id="users"><h2>Gebruikers</h2><p class="sub"><span class="spin"></span>Laden…</p></section>
@@ -57,7 +62,7 @@ export async function renderAdmin(el) {
   $("logoutBtn").onclick = () => { logout(); renderAdmin(root); };
   $("settings").ontoggle = () => { if ($("settings").open) renderSettings(); };
   renderReview();
-  await Promise.all([renderProposals(), renderExisting(), renderUsers()]);
+  await Promise.all([renderProposals(), renderMessages(), renderReports(), renderExisting(), renderUsers()]);
 }
 
 function renderLogin() {
@@ -253,11 +258,11 @@ function renderReview() {
     <label class="field"><span>Korte info voor de leerling</span><input data-m="beschrijving" value="${esc(draft.beschrijving || "")}"></label>
     <p class="hint">Bestandsnaam: <code>data/${esc(draft.id)}.json</code></p>
     ${draft.onderdelen.map((o, s) => `
-      <details ${s === 0 ? "open" : ""}>
+      <details ${(focusQ >= 0 || editQ >= 0) ? ([focusQ, editQ].some(i => draft.vragen[i]?.o === s) ? "open" : "") : s === 0 ? "open" : ""}>
         <summary><b>${esc(o.nr)} ${esc(o.titel)}</b> <span class="muted">· ${per[s]} vragen</span></summary>
         <div class="preview" style="margin-top:10px">
-          ${draft.vragen.map((q, i) => q.o !== s ? "" : `
-            <div class="pq"><div class="top"><p>${esc(q.v)}</p><button class="btn small danger" type="button" data-rmq="${i}">Schrappen</button></div>
+          ${draft.vragen.map((q, i) => q.o !== s ? "" : i === editQ ? editHtml(q, i) : `
+            <div class="pq${i === focusQ ? " focus" : ""}" id="pq${i}"><div class="top"><p>${esc(q.v)}</p><span class="row"><button class="btn small" type="button" data-editq="${i}">Aanpassen</button><button class="btn small danger" type="button" data-rmq="${i}">Schrappen</button></span></div>
               <ul>${q.a.map((a, k) => `<li class="${k === 0 ? "ok" : ""}">${esc(a)}</li>`).join("")}</ul>
               ${q.u ? `<p class="u">${esc(q.u)}</p>` : ""}
             </div>`).join("")}
@@ -269,7 +274,7 @@ function renderReview() {
       <button class="btn" type="button" id="dlBtn">JSON downloaden</button>
       <button class="btn danger" type="button" id="discardBtn">Weggooien</button>
     </div>
-    <p class="hint">Online zetten bewaart het hoofdstuk in de repo. GitHub Pages heeft daarna ongeveer een minuut nodig; op dit toestel staat het er meteen.</p>
+    <p class="hint">Aangepaste of geschrapte vragen staan pas voor iedereen online na <b>Online zetten</b>. Online zetten bewaart het hoofdstuk in de repo. GitHub Pages heeft daarna ongeveer een minuut nodig; op dit toestel staat het er meteen.</p>
     <p class="status" id="pStatus" role="status"></p>`;
   box.hidden = false;
 
@@ -282,20 +287,61 @@ function renderReview() {
     const code = box.querySelector("code");
     if (code) code.textContent = `data/${draft.id}.json`;
   };
+  const rerender = () => {
+    const open = [...box.querySelectorAll("details")].map(d => d.open);
+    renderReview();
+    box.querySelectorAll("details").forEach((d, i) => { d.open = open[i] || d.open; });
+  };
   box.onclick = e => {
     const t = e.target;
     if (t.dataset.rmq !== undefined) {
+      if (!confirm("Deze vraag schrappen?")) return;
       draft.vragen.splice(Number(t.dataset.rmq), 1);
       lsSet(LS_DRAFT, draft);
-      const open = [...box.querySelectorAll("details")].map(d => d.open);
-      renderReview();
-      box.querySelectorAll("details").forEach((d, i) => { d.open = open[i]; });
+      editQ = focusQ = -1;
+      rerender();
     }
+    if (t.dataset.editq !== undefined) { editQ = Number(t.dataset.editq); rerender(); box.querySelector(".pq.editing textarea")?.focus(); }
+    if (t.dataset.cancelq !== undefined) { editQ = -1; rerender(); }
+    if (t.dataset.saveq !== undefined) saveQuestion(Number(t.dataset.saveq), rerender);
     if (t.id === "dlBtn") download();
     if (t.id === "tryBtn") tryLocal();
     if (t.id === "pubBtn") publish(t);
     if (t.id === "discardBtn" && confirm("Deze vragenbank weggooien?")) { draft = null; lsDel(LS_DRAFT); renderReview(); }
   };
+}
+
+function editHtml(q, i) {
+  const field = (label, k, v, area) => `<label class="field"><span>${label}</span>${area
+    ? `<textarea data-eq="${k}" rows="2">${esc(v)}</textarea>` : `<input data-eq="${k}" value="${esc(v)}">`}</label>`;
+  const fout = q.a.slice(1).concat(q.a.length < 6 ? [""] : []);   // één leeg vak om een fout antwoord toe te voegen
+  return `<div class="pq editing" id="pq${i}">
+    ${field("Vraag", "v", q.v, true)}
+    ${field("Juist antwoord", "a0", q.a[0])}
+    ${fout.map((a, k) => field(`Fout antwoord ${k + 1}${a ? "" : " (mag leeg)"}`, "a" + (k + 1), a)).join("")}
+    ${field("Uitleg", "u", q.u || "", true)}
+    <label class="check"><input type="checkbox" data-eq="k"${q.k ? " checked" : ""}> Alleen met de keuzes erbij te beantwoorden (bv. "Welke bewering is juist?")</label>
+    <div class="row"><button class="btn small primary" type="button" data-saveq="${i}">Bewaren</button><button class="btn small" type="button" data-cancelq>Annuleren</button></div>
+    <p class="status" id="qStatus" role="status"></p>
+  </div>`;
+}
+
+function saveQuestion(i, rerender) {
+  const box = $("pq" + i);
+  const val = k => box.querySelector(`[data-eq="${k}"]`);
+  const a = [...box.querySelectorAll('[data-eq^="a"]')].map(x => x.value.trim()).filter((x, k) => k === 0 || x);
+  const v = val("v").value.trim();
+  if (!v) return status("qStatus", "De vraag is leeg.", "err");
+  if (!a[0]) return status("qStatus", "Vul het juiste antwoord in.", "err");
+  if (a.length < 2) return status("qStatus", "Geef minstens één fout antwoord.", "err");
+  if (new Set(a).size !== a.length) return status("qStatus", "Twee antwoorden zijn gelijk.", "err");
+  const q = draft.vragen[i];
+  draft.vragen[i] = { o: q.o, v, a, u: val("u").value.trim(), ...(val("k").checked ? { k: 1 } : {}) };
+  lsSet(LS_DRAFT, draft);
+  editQ = -1;
+  focusQ = i;
+  rerender();
+  status("pStatus", "Vraag aangepast. Klik op <b>Online zetten</b> om ze voor iedereen te bewaren.", "ok");
 }
 
 function checkDraft() {
@@ -371,12 +417,14 @@ async function renderExisting() {
 }
 
 function replaceDraft(c, msg) {
-  if (draft && !confirm("Er staat nog een niet-opgeslagen vragenbank klaar. Die wordt vervangen. Doorgaan?")) return;
+  if (draft && !confirm("Er staat nog een niet-opgeslagen vragenbank klaar. Die wordt vervangen. Doorgaan?")) return false;
   draft = c;
+  editQ = focusQ = -1;
   lsSet(LS_DRAFT, draft);
   renderReview();
   if (msg) status("pStatus", msg, "ok");
   $("review").scrollIntoView({ behavior: "smooth", block: "start" });
+  return true;
 }
 
 async function importJson() {
@@ -393,7 +441,9 @@ async function importJson() {
   }
 }
 
-async function editChapter(id) {
+async function editChapter(id, vraag) {
+  // staat dit hoofdstuk al in Nakijken, dan dat concept gebruiken (met eventuele aanpassingen)
+  if (vraag && draft?.id === id) return showQuestion(vraag);
   try {
     const local = lsGet(LS_LOCAL, {});
     let c = local[id]?.chapter;
@@ -402,8 +452,93 @@ async function editChapter(id) {
       const r = await fetch(cat.find(h => h.id === id).bestand, { cache: "no-cache" });
       c = await r.json();
     }
-    replaceDraft(c);
-  } catch (e) { status("eStatus", "Kon dit hoofdstuk niet openen.", "err"); }
+    editQ = focusQ = -1;
+    if (!replaceDraft(c)) return;
+    if (vraag) showQuestion(vraag);
+  } catch (e) { status(vraag ? "mStatus" : "eStatus", "Kon dit hoofdstuk niet openen.", "err"); }
+}
+
+// Een gemelde vraag in Nakijken tonen en meteen openen om aan te passen (zoeken op nummer, anders op tekst).
+function showQuestion({ idx, tekst }) {
+  let i = draft.vragen[idx]?.v === tekst ? idx : draft.vragen.findIndex(q => q.v === tekst);
+  if (i < 0) { status("pStatus", "De gemelde vraag staat niet (meer) in dit hoofdstuk. Misschien werd ze al aangepast of geschrapt.", "err"); $("review").scrollIntoView({ behavior: "smooth" }); return; }
+  focusQ = editQ = i;
+  renderReview();
+  $("pq" + i)?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+/* ---------- Berichten (contactformulier) ---------- */
+
+const SOORT = { probleem: "Er werkt iets niet", vraag: "Vraag", idee: "Idee", andere: "Iets anders" };
+
+async function renderMessages() {
+  const box = $("messages");
+  let list;
+  try { list = await api("/admin/berichten", { admin: true }); }
+  catch (e) { if (e.status === 401) return renderAdmin(root); box.innerHTML = `<h2>Berichten</h2><p class="status err">${esc(e.message)}</p>`; return; }
+  const nieuw = list.filter(m => !m.gelezen).length;
+  box.innerHTML = `<h2>Berichten <span class="muted" style="font-weight:400;font-size:15px">· ${nieuw} nieuw</span></h2>
+    ${list.length ? "" : `<p class="hint">Nog geen berichten. Bezoekers sturen ze via <b>Contact</b> bovenaan elke pagina.</p>`}
+    ${list.map(m => {
+      const wie = [m.naam, m.account && m.account !== m.naam ? `account: ${m.account}${m.rol === "leerkracht" ? " (leerkracht)" : ""}` : ""].filter(Boolean).join(" · ") || "anoniem";
+      const reply = m.email ? `<a class="btn small" href="mailto:${encodeURIComponent(m.email)}?subject=${encodeURIComponent("Je bericht aan TEST...123")}&body=${encodeURIComponent("\n\n---\nJe schreef:\n" + m.bericht)}">Antwoorden</a>` : "";
+      return `<div class="vs${m.gelezen ? "" : " nieuw"}">
+        <div class="top"><p><b>${esc(SOORT[m.soort] || m.soort)}</b> · ${tijdstip(m.datum)} · ${esc(wie)}${m.email ? ` · ${esc(m.email)}` : ""}</p>
+          <span class="row">${reply}<button class="btn small" type="button" data-readm="${m.id}" data-to="${m.gelezen ? 0 : 1}">${m.gelezen ? "Markeer als nieuw" : "Gelezen"}</button><button class="btn small danger" type="button" data-delm="${m.id}">Verwijderen</button></span></div>
+        <p>${esc(m.bericht)}</p>
+        ${/^#\/[\w\-\/?=&%.]*$/.test(m.pagina || "") ? `<p class="muted">Verstuurd vanaf <a href="${esc(m.pagina)}">${esc(m.pagina)}</a></p>` : ""}
+      </div>`;
+    }).join("")}
+    <p class="status" id="bStatus" role="status"></p>`;
+  box.onclick = async e => {
+    const r = e.target.dataset.readm, d = e.target.dataset.delm;
+    if (!r && !d) return;
+    if (d && !confirm("Dit bericht verwijderen?")) return;
+    e.target.disabled = true;
+    try {
+      if (r) await api(`/admin/berichten/${r}`, { method: "PUT", admin: true, body: { gelezen: e.target.dataset.to === "1" } });
+      else await api(`/admin/berichten/${d}`, { method: "DELETE", admin: true });
+      await renderMessages();
+    } catch (err) { e.target.disabled = false; handle(err, "bStatus"); }
+  };
+}
+
+/* ---------- Meldingen ---------- */
+
+const REDEN = { antwoord: "juiste antwoord is fout", onduidelijk: "vraag is onduidelijk", andere: "iets anders" };
+
+async function renderReports() {
+  const box = $("reports");
+  let list, cat;
+  try { [list, cat] = await Promise.all([api("/admin/meldingen", { admin: true }), loadCatalog().catch(() => [])]); }
+  catch (e) { if (e.status === 401) return renderAdmin(root); box.innerHTML = `<h2>Meldingen</h2><p class="status err">${esc(e.message)}</p>`; return; }
+  // meldingen over dezelfde vraag samen
+  const groups = new Map();
+  for (const m of list) {
+    const k = m.hoofdstuk + "|" + m.vraag;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(m);
+  }
+  const naam = id => { const h = cat.find(c => c.id === id); return h ? `${h.vak} · ${[h.graad, h.nr ? "H" + h.nr : ""].filter(Boolean).join(" ")} ${h.titel}` : id; };
+  const gs = [...groups.values()];
+  box.innerHTML = `<h2>Meldingen <span class="muted" style="font-weight:400;font-size:15px">· ${gs.length} ${gs.length === 1 ? "vraag" : "vragen"}</span></h2>
+    ${gs.length ? "" : `<p class="hint">Geen meldingen. Leerlingen kunnen na de verbetering bij elke vraag melden dat ze niet klopt.</p>`}
+    ${gs.map((g, n) => `<div class="vs">
+      <div class="top"><p><b>${esc(naam(g[0].hoofdstuk))}</b> · vraag ${g[0].idx + 1}${g.length > 1 ? ` <span class="tag">${g.length}× gemeld</span>` : ""}</p>
+        <span class="row"><button class="btn small primary" type="button" data-openm="${n}">Openen in Nakijken</button><button class="btn small" type="button" data-donem="${n}">Afgehandeld</button></span></div>
+      <p>“${esc(g[0].vraag)}”</p>
+      <ul class="plain muted">${g.map(m => `<li>${datum(m.datum)} · ${esc(REDEN[m.reden] || m.reden)}${m.opmerking ? `: “${esc(m.opmerking)}”` : ""}</li>`).join("")}</ul>
+    </div>`).join("")}
+    <p class="status" id="mStatus" role="status"></p>`;
+  box.onclick = async e => {
+    const o = e.target.dataset.openm, d = e.target.dataset.donem;
+    if (o !== undefined) { const m = gs[o][0]; editChapter(m.hoofdstuk, { idx: m.idx, tekst: m.vraag }); }
+    if (d !== undefined) {
+      e.target.disabled = true;
+      try { for (const m of gs[d]) await api(`/admin/meldingen/${m.id}`, { method: "DELETE", admin: true }); await renderReports(); }
+      catch (err) { e.target.disabled = false; handle(err, "mStatus"); }
+    }
+  };
 }
 
 async function removeChapter(id, btn) {
