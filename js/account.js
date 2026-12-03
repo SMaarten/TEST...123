@@ -18,17 +18,22 @@ export async function serverHistory(hoofdstuk) {
 export const saveResult = r => api("/historiek", { method: "POST", auth: true, body: r });
 export const getSeen = h => api(`/gezien/${encodeURIComponent(h)}`, { auth: true }).then(r => r.ids);
 export const putSeen = (h, ids) => api(`/gezien/${encodeURIComponent(h)}`, { method: "PUT", auth: true, body: { ids } });
+export const getMistakes = h => api(`/fouten/${encodeURIComponent(h)}`, { auth: true }).then(r => r.ids);
+export const putMistakes = (h, ids) => api(`/fouten/${encodeURIComponent(h)}`, { method: "PUT", auth: true, body: { ids } });
+export const myAssignments = () => api("/opdrachten", { auth: true });
+export const getAssignment = id => api(`/opdrachten/${encodeURIComponent(id)}`, { auth: true });
 
 /* ---------- Accountbalk bovenaan ---------- */
 
 export async function renderAccountBar() {
   const el = document.getElementById("account");
   const u = user();
+  const contact = `<a href="#/contact" class="acc contact" title="Contacteer de beheerder: een probleem, vraag of idee">Contact</a>`;
   if (u) {
-    el.innerHTML = `${u.rol === "leerkracht" ? `<a href="#/klassen" class="acc">Mijn klassen</a>` : ""}<a href="#/mijn" class="acc" title="Mijn account">${esc(u.naam || "Mijn account")}</a>`;
+    el.innerHTML = `${contact}${u.rol === "leerkracht" ? `<a href="#/klassen" class="acc">Mijn klassen</a>` : ""}<a href="#/mijn" class="acc" title="Mijn account">${esc(u.naam || "Mijn account")}</a>`;
     return;
   }
-  el.innerHTML = `<a href="#/login" class="acc primary">Inloggen</a>`;
+  el.innerHTML = `${contact}<a href="#/login" class="acc primary">Inloggen</a>`;
 }
 
 /* ---------- Inloggen ---------- */
@@ -162,7 +167,8 @@ export async function renderMine(root) {
   if (!user()) return loginFirst("#/mijn");
   root.innerHTML = `<p class="sub"><span class="spin"></span>Laden…</p>`;
   let me, hist, cat;
-  try { [me, hist, cat] = await Promise.all([api("/ik", { auth: true }), serverHistory(), loadCatalog().catch(() => [])]); }
+  let opdr = [];
+  try { [me, hist, cat, opdr] = await Promise.all([api("/ik", { auth: true }), serverHistory(), loadCatalog().catch(() => []), myAssignments().catch(() => [])]); }
   catch (e) { if (e.status === 401) return loginFirst("#/mijn"); root.innerHTML = `<p class="panel msg err">${esc(e.message)}</p>`; return; }
   setUser({ ...user(), naam: me.naam, rol: me.rol });
   renderAccountBar();
@@ -170,9 +176,12 @@ export async function renderMine(root) {
     const h = cat.find(c => c.id === id);
     if (h) return `${h.vak} · ${h.nr ? "H" + h.nr + " " : ""}${h.titel}`;
     const ex = examFor(id, cat);
-    return ex ? `${ex.vak} · Testexamen${ex.graad ? " " + ex.graad : ""}` : id;
+    if (ex) return `${ex.vak} · Testexamen${ex.graad ? " " + ex.graad : ""}`;
+    if (/^opdracht-/.test(id)) { const o = opdr.find(x => "opdracht-" + x.id === id); return o ? `Opdracht · ${o.titel || opdrachtNaam(o, cat)}` : "Opdracht (verwijderd)"; }
+    return id;
   };
-  const link = id => /^examen-/.test(id) ? `#/examen/${encodeURIComponent(id)}` : `#/toets/${encodeURIComponent(id)}`;
+  const link = id => /^examen-/.test(id) ? `#/examen/${encodeURIComponent(id)}`
+    : /^opdracht-/.test(id) ? `#/opdracht/${encodeURIComponent(id.slice(9))}` : `#/toets/${encodeURIComponent(id)}`;
   const per = new Map();
   for (const r of hist) { if (!per.has(r.hoofdstuk)) per.set(r.hoofdstuk, []); per.get(r.hoofdstuk).push(r); }
 
@@ -293,12 +302,17 @@ export async function renderClasses(root, id) {
   };
 }
 
+const opdrachtNaam = (o, cat) => o.hoofdstukken.map(id => cat.find(h => h.id === id)).filter(Boolean).map(h => `${h.vak} ${h.nr ? "H" + h.nr : h.titel}`).join(", ") || "Opdracht";
+const pct = x => Math.round(x * 100) + "%";
+
 async function renderClass(root, id) {
   root.innerHTML = `<p class="sub"><span class="spin"></span>Laden…</p>`;
   let d, cat;
   try { [d, cat] = await Promise.all([api(`/klassen/${encodeURIComponent(id)}`, { auth: true }), loadCatalog().catch(() => [])]); }
   catch (e) { root.innerHTML = `<p class="panel msg err">${esc(e.message)}</p>`; return; }
-  const chapters = [...new Set(d.resultaten.map(r => r.hoofdstuk))];
+  const opdrachten = d.opdrachten || [];
+  // resultaten van opdrachten staan apart, niet in de tabel per hoofdstuk
+  const chapters = [...new Set(d.resultaten.map(r => r.hoofdstuk))].filter(h => !/^opdracht-/.test(h));
   const info = hid => {
     const h = cat.find(c => c.id === hid);
     if (h) return { vak: h.vak, kop: `${h.vak} H${h.nr}`, titel: h.titel, nr: h.nr };
@@ -306,29 +320,84 @@ async function renderClass(root, id) {
     return ex ? { vak: ex.vak, kop: `${ex.vak} examen`, titel: "Testexamen", nr: "999" } : null;
   };
   chapters.sort((a, b) => (info(a)?.vak || a).localeCompare(info(b)?.vak || b, "nl") || (parseFloat(info(a)?.nr) || 0) - (parseFloat(info(b)?.nr) || 0));
+  const res = (uid, hid) => d.resultaten.find(x => x.gebruiker === uid && x.hoofdstuk === hid);
   const cell = (uid, hid) => {
-    const r = d.resultaten.find(x => x.gebruiker === uid && x.hoofdstuk === hid);
-    return r ? `<td><b>${esc(r.laatste)}</b><br><span class="muted">beste ${Math.round(r.beste * 100)}% · ${r.aantal}×</span></td>` : `<td class="muted">–</td>`;
+    const r = res(uid, hid);
+    return r ? `<td><b>${esc(r.laatste)}</b><br><span class="muted">beste ${pct(r.beste)} · ${r.aantal}×</span></td>` : `<td class="muted">–</td>`;
   };
+  const naam = l => esc(l.naam || l.email || "leerling");
+  const byVak = new Map();
+  for (const h of cat.filter(h => !h.lokaal)) { if (!byVak.has(h.vak)) byVak.set(h.vak, []); byVak.get(h.vak).push(h); }
+  const morgen = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+
   root.innerHTML = `
     <header class="top">
       <span class="eyebrow"><a href="#/klassen">Mijn klassen</a></span>
       <h1>${esc(d.klas.naam)}</h1>
-      <p class="sub">Klascode <code>${esc(d.klas.code)}</code> · ${d.leden.length} leerling${d.leden.length === 1 ? "" : "en"}. Per hoofdstuk: laatste score, beste score en aantal toetsen sinds de leerling lid werd.</p>
+      <p class="sub">Klascode <code>${esc(d.klas.code)}</code> · ${d.leden.length} leerling${d.leden.length === 1 ? "" : "en"}.</p>
     </header>
+    <section class="panel form">
+      <h2>Opdrachten</h2>
+      ${opdrachten.length ? opdrachten.map(o => {
+        const done = d.leden.filter(l => res(l.id, "opdracht-" + o.id));
+        const late = o.deadline && o.deadline < Date.now();
+        return `<details class="opdr">
+          <summary><b>${esc(o.titel || opdrachtNaam(o, cat))}</b> <span class="muted">· ${o.vragen} vragen${o.titel ? " · " + esc(opdrachtNaam(o, cat)) : ""}${o.deadline ? ` · ${late ? "deadline was" : "tegen"} ${datum(o.deadline)}` : ""}</span>
+            <span class="tag">${done.length}/${d.leden.length} gemaakt</span></summary>
+          ${d.leden.length ? `<ul class="admlist">${d.leden.map(l => { const r = res(l.id, "opdracht-" + o.id);
+            return `<li><span>${naam(l)}</span><span>${r ? `<b>${esc(r.laatste)}</b> <span class="muted">· beste ${pct(r.beste)} · ${r.aantal}×</span>` : `<span class="muted">nog niet gemaakt</span>`}</span></li>`; }).join("")}</ul>` : `<p class="hint">Nog geen leerlingen in deze klas.</p>`}
+          <div class="row"><a class="btn small" href="#/opdracht/${encodeURIComponent(o.id)}">Zelf bekijken</a><button class="btn small danger" type="button" data-delo="${esc(o.id)}">Opdracht verwijderen</button></div>
+        </details>`;
+      }).join("") : `<p class="hint">Nog geen opdrachten. Geef de klas een toets over de hoofdstukken die je kiest; je ziet hier wie ze maakte en met welke score.</p>`}
+      <details class="opdr new"${opdrachten.length ? "" : " open"}>
+        <summary><b>+ Nieuwe opdracht</b></summary>
+        <form class="form" id="newTask">
+          <p class="hint">Kies de hoofdstukken. Eén hoofdstuk geeft een toets van 20 vragen, meerdere hoofdstukken een toets van 40 vragen, verdeeld naar het aantal vragen per hoofdstuk.</p>
+          ${[...byVak].map(([vak, list]) => `<fieldset class="vakpick"><legend>${esc(vak)}</legend><div class="picks">${list.map(h => `<label class="pick"><input type="checkbox" value="${esc(h.id)}">
+            <span><b>${esc([h.graad, h.nr ? "H" + h.nr : ""].filter(Boolean).join(" "))}</b> ${esc(h.titel)}<small>${h.vragen} vragen</small></span></label>`).join("")}</div></fieldset>`).join("")}
+          <div class="fields">
+            <label class="field"><span>Titel (mag leeg)</span><input id="oTitel" maxlength="80" placeholder="bv. Herhaling voor de toets"></label>
+            <label class="field"><span>Deadline (mag leeg)</span><input id="oDeadline" type="date" value="${morgen}"></label>
+          </div>
+          <div class="row"><button class="btn primary" type="submit">Opdracht geven</button></div>
+        </form>
+      </details>
+      <p class="status" id="tStatus" role="status"></p>
+    </section>
     <section class="panel">
+      <h2>Resultaten per hoofdstuk</h2>
+      <p class="hint">Laatste score, beste score en aantal toetsen sinds de leerling lid werd. Oefeningen (fouten, flitskaarten) tellen niet mee.</p>
       ${d.leden.length ? `<div class="tablewrap"><table class="overview">
         <thead><tr><th>Leerling</th>${chapters.map(h => `<th>${esc(info(h)?.kop || h)}<br><span class="muted">${esc(info(h)?.titel || "")}</span></th>`).join("")}<th></th></tr></thead>
-        <tbody>${d.leden.map(l => `<tr><th>${esc(l.naam || l.email || "leerling")}<br><span class="muted">lid sinds ${datum(l.sinds)}</span></th>${chapters.map(h => cell(l.id, h)).join("")}<td><button class="btn small danger" type="button" data-rm="${esc(l.id)}">Uit klas</button></td></tr>`).join("")}</tbody>
+        <tbody>${d.leden.map(l => `<tr><th>${naam(l)}<br><span class="muted">lid sinds ${datum(l.sinds)}</span></th>${chapters.map(h => cell(l.id, h)).join("")}<td><button class="btn small danger" type="button" data-rm="${esc(l.id)}">Uit klas</button></td></tr>`).join("")}</tbody>
       </table></div>` : `<p class="hint">Nog geen leerlingen. Geef hen de klascode <code>${esc(d.klas.code)}</code>; ze vullen die in bij "Mijn account".</p>`}
       ${d.leden.length && !chapters.length ? `<p class="hint">Nog geen toetsen gemaakt sinds de leerlingen lid werden.</p>` : ""}
       <p class="status" id="oStatus" role="status"></p>
     </section>`;
+
+  root.querySelector("#newTask").onsubmit = async e => {
+    e.preventDefault();
+    const hoofdstukken = [...root.querySelectorAll("#newTask .picks input:checked")].map(i => i.value);
+    if (!hoofdstukken.length) return status(root, "tStatus", "Kies minstens één hoofdstuk.", "err");
+    const dl = root.querySelector("#oDeadline").value;
+    // deadline: einde van die dag (lokale tijd)
+    const deadline = dl ? new Date(dl + "T23:59:59").getTime() : 0;
+    try {
+      await api(`/klassen/${encodeURIComponent(id)}/opdrachten`, { method: "POST", auth: true, body: { hoofdstukken, deadline, titel: root.querySelector("#oTitel").value.trim() } });
+      await renderClass(root, id);
+      status(root, "tStatus", "De opdracht staat klaar. Je leerlingen zien ze op de startpagina als ze ingelogd zijn.", "ok");
+    } catch (err) { status(root, "tStatus", esc(err.message), "err"); }
+  };
   root.onclick = async e => {
     const uid = e.target.dataset.rm;
     if (uid && confirm("Deze leerling uit de klas halen?")) {
       try { await api(`/klassen/${encodeURIComponent(id)}/leden/${uid}`, { method: "DELETE", auth: true }); await renderClass(root, id); }
       catch (err) { status(root, "oStatus", esc(err.message), "err"); }
+    }
+    const oid = e.target.dataset.delo;
+    if (oid && confirm("Deze opdracht verwijderen? De scores van de leerlingen blijven in hun eigen historiek.")) {
+      try { await api(`/klassen/${encodeURIComponent(id)}/opdrachten/${encodeURIComponent(oid)}`, { method: "DELETE", auth: true }); await renderClass(root, id); }
+      catch (err) { status(root, "tStatus", esc(err.message), "err"); }
     }
   };
 }
@@ -343,17 +412,21 @@ export function renderPrivacy(root) {
     </header>
     <section class="panel prose">
       <h3>Zonder account</h3>
-      <p>Je kan alle toetsen maken zonder in te loggen. Je scores en de vragen die je al kreeg, worden dan enkel in je eigen browser bewaard. Wij ontvangen niets.</p>
+      <p>Je kan alle toetsen maken zonder in te loggen. Je scores, de vragen die je al kreeg en de vragen die je fout had, worden dan enkel in je eigen browser bewaard. Wij ontvangen niets.</p>
       <h3>Met een account</h3>
       <p>Maak je een account met een gebruikersnaam en wachtwoord, of log je in met Google, Microsoft of Smartschool, dan bewaren we:</p>
       <ul>
         <li>je gebruikersnaam en de naam die je opgaf; bij een externe login je naam, en je e-mailadres als de login dat doorgeeft;</li>
         <li>bij een eigen account: je wachtwoord, maar enkel versleuteld (als hash). Niemand, ook de beheerder niet, kan het lezen;</li>
         <li>bij een externe login: een vaste code van je account bij die dienst, zodat we je herkennen;</li>
-        <li>de resultaten van je toetsen: hoofdstuk, datum, score en duur, en welke vragen je al kreeg;</li>
-        <li>de klassen waarvan je lid bent.</li>
+        <li>de resultaten van je toetsen: hoofdstuk, datum, score en duur, welke vragen je al kreeg en welke je fout had (om die te kunnen oefenen);</li>
+        <li>de klassen waarvan je lid bent, en of je de opdrachten van die klassen al maakte.</li>
       </ul>
       <p>Bij een externe login krijgen we nooit je wachtwoord. We gebruiken deze gegevens enkel om je historiek te tonen en, als je lid wordt van een klas, om je scores aan de leerkracht van die klas te tonen. We delen ze met niemand anders en gebruiken ze niet voor reclame.</p>
+      <h3>Het contactformulier</h3>
+      <p>Stuur je een bericht via <a href="#/contact">Contact</a>, dan bewaren we je bericht, de naam en het e-mailadres die je opgaf (beide mogen leeg), de pagina waar je was en, als je ingelogd bent, je account. De beheerder gebruikt dit enkel om je te antwoorden en de site te verbeteren, en verwijdert het bericht daarna. Verwijder je je account, dan wordt het bericht losgekoppeld van je account.</p>
+      <h3>Een vraag melden</h3>
+      <p>Meld je dat een vraag niet klopt, dan bewaren we de vraag, de reden en je toelichting tot de beheerder de melding afhandelt. Er wordt geen naam of account aan gekoppeld.</p>
       <h3>Een hoofdstuk voorstellen</h3>
       <p>Stuur je cursusmateriaal in, dan bewaren we de bestanden, je opmerking en je naam tot de beheerder het voorstel verwijdert. De bestanden worden door een externe dienst verwerkt om de vragen te maken. Stuur alleen leerstof in, geen persoonlijke gegevens.</p>
       <h3>Waar staan de gegevens?</h3>
