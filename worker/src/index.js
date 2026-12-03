@@ -12,7 +12,8 @@
 //              upload:<fileId>   geüpload maar nog niet aan een voorstel gekoppeld (na 1 dag opgeruimd)
 //              oauth:<state>     lopende login (10 minuten)
 //              sessiesleutel     geheime sleutel voor leerlingensessies
-//          D1  gebruikers, resultaten, gezien, klassen, leden, tellers tegen misbruik (zie schema.sql)
+//          D1  gebruikers, resultaten, gezien, fouten, klassen, leden, opdrachten, meldingen,
+//              tellers tegen misbruik (zie schema.sql)
 import Anthropic, { toFile } from "@anthropic-ai/sdk";
 import { MODEL, SYSTEM, SCHEMA, taskText, GRADE_MODEL, GRADE_SYSTEM, GRADE_SCHEMA, gradeText } from "./prompt.js";
 import { validateChapter, serializeChapter, catalogEntry, sortCatalog, taakLoopt } from "../../js/util.js";
@@ -20,6 +21,7 @@ import { Fout, json, ip, rateLimit, rateLimits, getConfig, enc, mask, clean, new
 import * as auth from "./auth.js";
 import * as users from "./users.js";
 import * as lokaal from "./lokaal.js";
+import * as oefenen from "./oefenen.js";
 
 const MB = 1024 * 1024;
 const MAX_FILE = 25 * MB;
@@ -108,8 +110,14 @@ async function loadChapter(env, cfg, id, vers = false) {
 }
 
 async function grade(req, env) {
-  // iedereen mag dit gebruiken (ook zonder login); een klas deelt vaak één IP-adres
-  await rateLimits(env, [["verbeter", ip(req), 400, 3600], ["verbeter-dag", "alle", 5000, 24 * 3600]]);
+  // iedereen mag dit gebruiken (ook zonder login). Een school deelt vaak één IP-adres: daarom ruim per IP,
+  // en per ingelogde leerling een eigen grens. Het dagplafond is de bescherming tegen hoge kosten.
+  const u = await auth.currentUser(req, env, false);
+  await rateLimits(env, [
+    ["verbeter", ip(req), 2000, 3600],
+    ...(u ? [["verbeter-lln", u.id, 150, 3600]] : []),
+    ["verbeter-dag", "alle", 5000, 24 * 3600]
+  ]);
   const b = await req.json().catch(() => ({}));
   const id = String(b.hoofdstuk || ""), idx = Number(b.index);
   // < en > vervangen door de gelijkaardige tekens ‹ en ›: zo kan een leerling de <antwoord>-afbakening niet sluiten,
@@ -484,6 +492,8 @@ async function handle(req, env, ctx) {
   if (m === "POST" && p === "/aanmelden") return json(await lokaal.login(req, env));
   if (m === "POST" && p === "/login") return adminLogin(req, env);
   if (m === "POST" && p === "/verbeter") return grade(req, env);
+  if (m === "POST" && p === "/melding") return json(await oefenen.report(req, env), 201);
+  if (m === "POST" && p === "/contact") return json(await oefenen.contact(req, env, await auth.currentUser(req, env, false)), 201);
   if ((r = p.match(/^\/auth\/(\w+)\/start$/)) && m === "GET") return auth.start(req, env, r[1]);
   if ((r = p.match(/^\/auth\/(\w+)\/callback$/)) && m === "GET") return auth.callback(req, env, r[1]);
 
@@ -498,6 +508,12 @@ async function handle(req, env, ctx) {
     if (m === "POST" && p === "/historiek/import") return json(await users.importResults(env, u, await req.json().catch(() => null)));
     if ((r = p.match(/^\/gezien\/([\w-]+)$/)) && m === "GET") return json(await users.getSeen(env, u, r[1]));
     if ((r = p.match(/^\/gezien\/([\w-]+)$/)) && m === "PUT") return json(await users.putSeen(env, u, r[1], await req.json().catch(() => null)));
+    if ((r = p.match(/^\/fouten\/([\w-]+)$/)) && m === "GET") return json(await oefenen.getMistakes(env, u, r[1]));
+    if ((r = p.match(/^\/fouten\/([\w-]+)$/)) && m === "PUT") return json(await oefenen.putMistakes(env, u, r[1], await req.json().catch(() => null)));
+    if (m === "GET" && p === "/opdrachten") return json(await oefenen.myAssignments(env, u));
+    if ((r = p.match(/^\/opdrachten\/([\w-]+)$/)) && m === "GET") return json(await oefenen.getAssignment(env, u, r[1]));
+    if ((r = p.match(/^\/klassen\/([\w-]+)\/opdrachten$/)) && m === "POST") return json(await oefenen.createAssignment(env, u, r[1], await req.json().catch(() => null)), 201);
+    if ((r = p.match(/^\/klassen\/([\w-]+)\/opdrachten\/([\w-]+)$/)) && m === "DELETE") return json(await oefenen.deleteAssignment(env, u, r[1], r[2]));
     if (m === "POST" && p === "/klassen/lid") return json(await users.joinClass(env, u, await req.json().catch(() => null)));
     if ((r = p.match(/^\/klassen\/([\w-]+)\/lid$/)) && m === "DELETE") return json(await users.leaveClass(env, u, r[1]));
     if (m === "GET" && p === "/klassen") return json(await users.myClasses(env, u));
@@ -523,6 +539,11 @@ async function handle(req, env, ctx) {
   if (m === "POST" && ap === "/instellingen/test") return json(await testSettings(env));
   if (m === "POST" && ap === "/hoofdstukken") return json(await publish(req, env));
   if ((r = ap.match(/^\/hoofdstukken\/([\w-]+)$/)) && m === "DELETE") return json(await removeChapter(env, r[1]));
+  if (m === "GET" && ap === "/meldingen") return json(await oefenen.listReports(env));
+  if (m === "GET" && ap === "/berichten") return json(await oefenen.listMessages(env));
+  if ((r = ap.match(/^\/berichten\/(\d+)$/)) && m === "PUT") return json(await oefenen.markMessage(env, r[1], await req.json().catch(() => null)));
+  if ((r = ap.match(/^\/berichten\/(\d+)$/)) && m === "DELETE") return json(await oefenen.deleteMessage(env, r[1]));
+  if ((r = ap.match(/^\/meldingen\/(\d+)$/)) && m === "DELETE") return json(await oefenen.deleteReport(env, r[1]));
   if (m === "GET" && ap === "/gebruikers") return json(await users.listUsers(env));
   if ((r = ap.match(/^\/gebruikers\/([\w-]+)$/)) && m === "PUT") return json(await users.setRole(env, r[1], await req.json().catch(() => null)));
   if ((r = ap.match(/^\/gebruikers\/([\w-]+)$/)) && m === "DELETE") return json(await users.deleteUser(env, r[1]));

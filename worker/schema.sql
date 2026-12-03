@@ -64,3 +64,48 @@ CREATE TABLE IF NOT EXISTS tellers (
   verloopt    INTEGER NOT NULL            -- unix-tijd (s) waarna de teller weg mag
 );
 CREATE INDEX IF NOT EXISTS tellers_verloopt ON tellers (verloopt);
+
+-- Fout beantwoorde vragen per leerling en hoofdstuk (om "mijn fouten" te oefenen).
+-- Deze drie tabellen maakt de server zo nodig ook zelf aan (src/oefenen.js).
+CREATE TABLE IF NOT EXISTS fouten (
+  gebruiker   TEXT NOT NULL REFERENCES gebruikers(id) ON DELETE CASCADE,
+  hoofdstuk   TEXT NOT NULL,
+  ids         TEXT NOT NULL DEFAULT '[]',
+  PRIMARY KEY (gebruiker, hoofdstuk)
+);
+
+-- Opdrachten van een leerkracht voor een klas; resultaten staan in resultaten onder hoofdstuk "opdracht-<id>".
+CREATE TABLE IF NOT EXISTS opdrachten (
+  id           TEXT PRIMARY KEY,
+  klas         TEXT NOT NULL REFERENCES klassen(id) ON DELETE CASCADE,
+  titel        TEXT NOT NULL DEFAULT '',
+  hoofdstukken TEXT NOT NULL,              -- JSON-lijst van hoofdstuk-id's
+  vragen       INTEGER NOT NULL,           -- 20 bij één hoofdstuk, anders 40
+  deadline     INTEGER NOT NULL DEFAULT 0, -- ms, 0 = geen
+  aangemaakt   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS opdrachten_klas ON opdrachten (klas);
+
+-- Meldingen van bezoekers over een vraag die niet klopt (Beheer → Meldingen).
+CREATE TABLE IF NOT EXISTS meldingen (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  hoofdstuk   TEXT NOT NULL,
+  idx         INTEGER NOT NULL,
+  vraag       TEXT NOT NULL,
+  reden       TEXT NOT NULL,              -- antwoord | onduidelijk | andere
+  opmerking   TEXT NOT NULL DEFAULT '',
+  datum       INTEGER NOT NULL
+);
+
+-- Berichten via het contactformulier (Beheer → Berichten). Ook door de server zelf aangemaakt.
+CREATE TABLE IF NOT EXISTS berichten (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  datum       INTEGER NOT NULL,
+  soort       TEXT NOT NULL,              -- probleem | vraag | idee | andere
+  naam        TEXT NOT NULL DEFAULT '',
+  email       TEXT NOT NULL DEFAULT '',   -- enkel als de afzender een antwoord wil
+  bericht     TEXT NOT NULL,
+  pagina      TEXT NOT NULL DEFAULT '',   -- waar op de site het bericht verstuurd werd
+  gebruiker   TEXT NOT NULL DEFAULT '',   -- account, als de afzender ingelogd was
+  gelezen     INTEGER NOT NULL DEFAULT 0
+);
