@@ -20,7 +20,7 @@ Zet het KV-id in `wrangler.toml` op de plaats van `VERVANG_DOOR_KV_ID` en het da
 npx wrangler d1 execute gebuisd --remote --file schema.sql
 ```
 
-Heb je de tabellen al eerder aangemaakt, voer `schema.sql` dan opnieuw uit na een update: bestaande tabellen blijven ongemoeid, nieuwe (zoals `wachtwoorden`) worden toegevoegd. De tabel `tellers` maakt de server zo nodig ook zelf aan.
+Heb je de tabellen al eerder aangemaakt, voer `schema.sql` dan opnieuw uit na een update: bestaande tabellen blijven ongemoeid, nieuwe (zoals `wachtwoorden`) worden toegevoegd. De tabellen `tellers`, `fouten`, `opdrachten`, `meldingen` en `berichten` maakt de server zo nodig ook zelf aan (`src/common.js` en `src/oefenen.js`), dus opnieuw uitvoeren is voor die tabellen niet nodig.
 
 Kies dan een lang, sterk admin-wachtwoord en zet de server online:
 
@@ -48,7 +48,8 @@ Iedereen die inlogt, is eerst *leerling*. Leerkrachten geef je de rol *leerkrach
 - **Websites die de server mogen gebruiken**: `ALLOWED_ORIGINS` in `wrangler.toml`. Komt de site op een ander adres, voeg het toe en voer `npx wrangler deploy` opnieuw uit.
 - **Admin-wachtwoord wijzigen**: `npx wrangler secret put ADMIN_PASSWORD`. Alle bestaande sessies worden ongeldig.
 - **Opdracht voor Claude** (hoe de vragen gemaakt worden): `src/prompt.js`, daarna `npx wrangler deploy`.
-- **Verbeteren bij zelf antwoorden**: opdracht en model (`GRADE_MODEL`, standaard Claude Haiku 5.5 met effort `low`) staan onderaan `src/prompt.js`; de limieten (400 per uur per IP, 5 000 per dag) in `grade()` in `src/index.js`.
+- **Meldingen** en **contactformulier**: de limieten (meldingen 20 per uur per IP en 300 per dag; berichten 5 per uur per IP en 100 per dag) staan in `report()` en `contact()` in `src/oefenen.js`.
+- **Verbeteren bij zelf antwoorden**: opdracht en model (`GRADE_MODEL`, standaard Claude Haiku 5.5 met effort `low`) staan onderaan `src/prompt.js`; de limieten (150 per uur per ingelogde leerling, 2 000 per uur per IP, 5 000 per dag) in `grade()` in `src/index.js`.
 
 ## Opslag
 
@@ -56,13 +57,14 @@ Iedereen die inlogt, is eerst *leerling*. Leerkrachten geef je de rol *leerkrach
 |---|---|
 | Worker-geheugen | hoofdstukken uit de repo, 10 minuten bewaard om antwoorden te verbeteren |
 | Cloudflare KV | instellingen (sleutels, repo, branch, logins), voorstellen (met de lopende batch-opdracht), de gemaakte vragenbank per voorstel (`resultaat:<id>`), lopende logins |
-| Cloudflare D1 | gebruikers, wachtwoord-hashes, resultaten, al gekregen vragen, klassen en leden, tellers tegen misbruik (`schema.sql`) |
+| Cloudflare D1 | gebruikers, wachtwoord-hashes, resultaten, al gekregen vragen, fout beantwoorde vragen (`fouten`), klassen en leden, opdrachten, meldingen over vragen, berichten via het contactformulier, tellers tegen misbruik (`schema.sql`) |
 | Claude Files API | de ingestuurde cursusbestanden, zonder vervaldatum; verwijderd als de beheerder het voorstel verwijdert |
 | GitHub-repo | de online gezette hoofdstukken (`data/`) |
 
 ## Kosten
 
 - Cloudflare Workers, KV en D1: het gratis plan volstaat voor normaal gebruik. De tellers tegen misbruik staan in D1 en niet in KV, omdat KV op het gratis plan maar 1000 schrijfacties per dag toelaat (en 1 per seconde per sleutel): een klas die samen antwoorden laat verbeteren, zou dat meteen opgebruiken.
+- Fouten oefenen, flitskaarten, zwakke punten, opdrachten en meldingen gebruiken Claude niet: enkel een paar kleine D1-lees- en schrijfacties, ruim binnen het gratis plan. Alleen *zelf antwoorden* (ook in een oefening) kost per verbeterd antwoord, zoals hieronder.
 - Google-, Microsoft- en Smartschool-logins zijn gratis.
 - Claude, betaald via de API-sleutel:
   - *Vragen laten maken*: via de Batch API, aan de helft van de gewone prijs (Opus 5.5).

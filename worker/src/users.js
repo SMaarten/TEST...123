@@ -1,5 +1,6 @@
 // Historiek van toetsen, klassen voor leerkrachten en gebruikersbeheer (Cloudflare D1).
 import { Fout, clean } from "./common.js";
+import { ensureTables, classAssignments } from "./oefenen.js";
 
 const HID = /^[a-z0-9-]{1,80}$/;
 const num = (v, min, max) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : min; };
@@ -27,8 +28,12 @@ export async function me(env, u) {
 }
 
 export async function deleteMe(env, u) {
-  // alles van deze gebruiker weg (ook klassen die hij als leerkracht maakte)
+  // alles van deze gebruiker weg (ook klassen die hij als leerkracht maakte, met hun opdrachten)
+  await ensureTables(env);
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM opdrachten WHERE klas IN (SELECT id FROM klassen WHERE leerkracht = ?)").bind(u.id),
+    env.DB.prepare("DELETE FROM fouten WHERE gebruiker = ?").bind(u.id),
+    env.DB.prepare("UPDATE berichten SET gebruiker = '' WHERE gebruiker = ?").bind(u.id),
     env.DB.prepare("DELETE FROM leden WHERE gebruiker = ? OR klas IN (SELECT id FROM klassen WHERE leerkracht = ?)").bind(u.id, u.id),
     env.DB.prepare("DELETE FROM klassen WHERE leerkracht = ?").bind(u.id),
     env.DB.prepare("DELETE FROM resultaten WHERE gebruiker = ?").bind(u.id),
@@ -136,7 +141,9 @@ async function ownClass(env, u, id) {
 
 export async function deleteClass(env, u, id) {
   await ownClass(env, u, id);
+  await ensureTables(env);
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM opdrachten WHERE klas = ?").bind(id),
     env.DB.prepare("DELETE FROM leden WHERE klas = ?").bind(id),
     env.DB.prepare("DELETE FROM klassen WHERE id = ?").bind(id)
   ]);
@@ -164,7 +171,7 @@ export async function classOverview(env, u, id) {
      WHERE r.datum >= l.sinds
      GROUP BY r.gebruiker, r.hoofdstuk`
   ).bind(id).all();
-  return { klas: k, leden: leden.results, resultaten: res.results };
+  return { klas: k, leden: leden.results, resultaten: res.results, opdrachten: await classAssignments(env, id) };
 }
 
 /* ---------- Admin ---------- */
