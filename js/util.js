@@ -15,8 +15,19 @@ export function slug(s) {
     .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
 }
 
+const graadSlug = graad => slug(graad || "").replace(/-?(ste|de|e)-?jaar$/, "").replace(/-?jaar$/, "");
+
 export function chapterId(vak, graad, nr) {
-  return [slug(vak), slug(graad).replace(/-?(ste|de|e)-?jaar$/, "").replace(/-?jaar$/, ""), "h" + slug(nr)].filter(Boolean).join("-");
+  return [slug(vak), graadSlug(graad), "h" + slug(nr)].filter(Boolean).join("-");
+}
+
+// Testexamen: één per vak en jaar, bv. "examen-wiskunde-1". Resultaten worden onder dit id bewaard.
+export const EXAMEN_VRAGEN = 40;
+export function examId(vak, graad) { return ["examen", slug(vak), graadSlug(graad)].filter(Boolean).join("-"); }
+export function examFor(id, cat) {
+  if (!/^examen-/.test(id || "")) return null;
+  const entries = cat.filter(h => examId(h.vak, h.graad) === id);
+  return entries.length ? { id, vak: entries[0].vak, graad: entries[0].graad, entries } : null;
 }
 
 /**

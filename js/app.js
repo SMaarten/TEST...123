@@ -1,4 +1,4 @@
-import { lsGet, lsSet, lsDel, esc, shuffle, fmt, sortCatalog, catalogEntry, needsChoices } from "./util.js";
+import { lsGet, lsSet, lsDel, esc, shuffle, fmt, sortCatalog, catalogEntry, needsChoices, examId, examFor, EXAMEN_VRAGEN } from "./util.js";
 import { api, serverStatus } from "./api.js";
 import * as account from "./account.js";
 
@@ -80,6 +80,7 @@ async function route() {
   saveRun();
   // de vorige toets is bewaard; zo kan niets ze nog onder een ander hoofdstuk wegschrijven
   state = null;
+  exam = null;
   clearInterval(tick);
   const h = location.hash.replace(/^#\/?/, "");
   const [path, query] = h.split("?");
@@ -102,6 +103,9 @@ async function route() {
       show("viewTest");
       const ch = await loadChapter(decodeURIComponent(arg));
       await openTest(ch);
+    } else if (page === "examen" && arg) {
+      show("viewTest");
+      await openExam(decodeURIComponent(arg));
     } else if (page === "beheer") {
       show("viewAdmin");
       crumbs([["Alle hoofdstukken", "#/"], ["Beheer"]]);
@@ -138,7 +142,8 @@ async function renderHome() {
   if (account.loggedIn()) {
     try { for (const r of await account.serverHistory()) if (!last[r.hoofdstuk]) last[r.hoofdstuk] = { s: r.score, n: r.n }; } catch {}
   } else {
-    for (const h of cat) { const x = lsGet(`gebuisd.${h.id}.hist`, [])[0]; if (x) last[h.id] = { s: x.s, n: x.n || 20 }; }
+    const ids = new Set(cat.flatMap(h => [h.id, examId(h.vak, h.graad)]));
+    for (const id of ids) { const x = lsGet(`gebuisd.${id}.hist`, [])[0]; if (x) last[id] = { s: x.s, n: x.n || 20 }; }
   }
   if (!cat.length) { el.innerHTML = `<p class="panel">Er zijn nog geen hoofdstukken. Voeg er een toe.</p>`; return; }
   const byVak = new Map();
@@ -153,12 +158,29 @@ async function renderHome() {
           <span class="meta">${h.vragen} vragen${best}${h.lokaal ? ` · <em>${esc(h.lokaal)}</em>` : ""}</span>
         </a>`;
       }).join("")}
+      ${examCards(vak, list, last)}
     </div></section>`).join("");
+}
+
+// Per jaar met minstens twee hoofdstukken: een testexamen waarin je zelf de hoofdstukken kiest.
+function examCards(vak, list, last) {
+  const graden = new Map();
+  for (const h of list) graden.set(h.graad, (graden.get(h.graad) || 0) + 1);
+  return [...graden].filter(([, n]) => n >= 2).map(([graad, n]) => {
+    const id = examId(vak, graad);
+    const best = last[id] ? ` · laatste ${last[id].s}/${last[id].n}` : "";
+    return `<a class="card exam" href="#/examen/${encodeURIComponent(id)}">
+      <span class="k">${esc([graad, "Testexamen"].filter(Boolean).join(" · "))}</span>
+      <b>Testexamen ${esc(vak)}</b>
+      <span class="meta">${EXAMEN_VRAGEN} vragen uit ${n} hoofdstukken naar keuze${best}</span>
+    </a>`;
+  }).join("");
 }
 
 /* ---------- Toets ---------- */
 
-let ch = null;      // huidig hoofdstuk
+let ch = null;      // huidig hoofdstuk (bij een testexamen: de gekozen hoofdstukken samengevoegd)
+let exam = null;    // testexamen: { id, vak, graad, entries } uit de catalogus, anders null
 let state = null;   // huidige toets
 let tick = null;
 let pendingConfirm = false;
@@ -177,16 +199,28 @@ function migrateOldKeys() {
   lsDel("h3toets.history"); lsDel("h3toets.seen");
 }
 
+// Vragen die je op een ander toestel al kreeg, ook hier overslaan.
+async function syncSeen(c) {
+  if (!account.loggedIn()) return;
+  try {
+    const k = `gebuisd.${c.id}.seen`;
+    const remote = await account.getSeen(c.id);
+    lsSet(k, [...new Set([...lsGet(k, []), ...remote])]);
+  } catch {}
+}
+
+function resume(saved) {
+  state = { mode: "mc", open: [], drafts: [], ...saved };
+  delete state.done;   // van een eerdere versie
+  showBar(true);
+  state.start = Date.now() - (saved.elapsedAtSave || 0) * 1000;
+  render();
+  startTimer();
+}
+
 async function openTest(chapter) {
   ch = chapter;
-  if (account.loggedIn()) {
-    // vragen die je op een ander toestel al kreeg, ook hier overslaan
-    try {
-      const remote = await account.getSeen(ch.id);
-      const local = lsGet(key("seen"), []);
-      lsSet(key("seen"), [...new Set([...local, ...remote])]);
-    } catch {}
-  }
+  await syncSeen(ch);
   migrateOldKeys();
   document.title = `${ch.titel} · TEST...123`;
   crumbs([["Alle hoofdstukken", "#/"], [ch.vak], [ch.nr ? "Hoofdstuk " + ch.nr : ch.titel]]);
@@ -196,16 +230,94 @@ async function openTest(chapter) {
   $("limit").value = lsGet(LS_LIMIT, "0");
 
   const saved = lsGet(key("run"), null);
-  if (saved && !saved.submitted && saved.ids.every(i => ch.vragen[i])) {
-    state = { mode: "mc", open: [], drafts: [], ...saved };
-    delete state.done;   // van een eerdere versie
-    showBar(true);
-    state.start = Date.now() - (saved.elapsedAtSave || 0) * 1000;
-    render();
-    startTimer();
-  } else {
-    await showChooser();
+  if (saved && !saved.submitted && !saved.chs && saved.ids.every(i => ch.vragen[i])) resume(saved);
+  else await showChooser();
+}
+
+/* ---------- Testexamen ---------- */
+
+async function openExam(id) {
+  const hash = location.hash;
+  const ex = examFor(id, await loadCatalog());
+  if (location.hash !== hash) return;   // intussen naar een andere pagina
+  if (!ex) throw new Error("Dit examen bestaat niet (meer).");
+  exam = ex;
+  ch = { id, vak: ex.vak, graad: ex.graad, nr: "", titel: `Testexamen ${ex.vak}`, examen: true, onderdelen: [], vragen: [] };
+  document.title = `Testexamen ${ex.vak} · TEST...123`;
+  crumbs([["Alle hoofdstukken", "#/"], [ex.vak], ["Testexamen"]]);
+  $("tEyebrow").textContent = [ex.vak, ex.graad, "Testexamen"].filter(Boolean).join(" · ");
+  $("tTitle").textContent = `Testexamen ${ex.vak}`;
+  $("tSub").textContent = `${EXAMEN_VRAGEN} vragen uit de hoofdstukken die je kiest.`;
+  $("limit").value = lsGet(LS_LIMIT, "0");
+
+  // lopend examen hervatten, als de hoofdstukken intussen niet veranderd zijn
+  const saved = lsGet(key("run"), null);
+  if (saved && !saved.submitted && Array.isArray(saved.chs) && Array.isArray(saved.chn)) {
+    try {
+      const parts = await Promise.all(saved.chs.map(loadChapter));
+      if (exam !== ex) return;
+      if (parts.every((c, i) => c.vragen.length === saved.chn[i])) {
+        ch = mergeChapters(parts);
+        if (saved.ids.every(i => ch.vragen[i])) { examSub(); return resume(saved); }
+      }
+    } catch {}
+    if (exam !== ex) return;
   }
+  await showChooser();
+}
+
+// De gekozen hoofdstukken als één "hoofdstuk": elk hoofdstuk wordt een onderdeel. Elke vraag onthoudt
+// uit welk hoofdstuk (src) en met welk nummer (si) ze komt, voor de verbetering door de server.
+function mergeChapters(parts) {
+  const vragen = [];
+  parts.forEach((c, o) => c.vragen.forEach((q, si) => vragen.push({ ...q, o, src: c.id, si })));
+  return {
+    id: exam.id, vak: exam.vak, graad: exam.graad, nr: "", titel: `Testexamen ${exam.vak}`, examen: true,
+    parts, chs: parts.map(c => c.id), chn: parts.map(c => c.vragen.length),
+    onderdelen: parts.map(c => ({ nr: c.nr ? "H" + c.nr : "", titel: c.titel })),
+    vragen
+  };
+}
+
+function examSub() {
+  const names = ch.parts.map(c => c.nr ? "H" + c.nr : c.titel);
+  $("tSub").textContent = `${EXAMEN_VRAGEN} vragen uit ${names.length === 1 ? "hoofdstuk" : "de hoofdstukken"} ${names.join(", ")}.`;
+}
+
+function examSetupHtml() {
+  const keuze = lsGet(key("keuze"), null);
+  const on = h => !keuze || keuze.includes(h.id);
+  return `<h2>Welke hoofdstukken wil je meenemen?</h2>
+    <div class="picks">${exam.entries.map(h => `<label class="pick"><input type="checkbox" value="${esc(h.id)}"${on(h) ? " checked" : ""}>
+      <span><b>${esc(h.nr ? "Hoofdstuk " + h.nr : h.titel)}</b>${h.nr ? ` ${esc(h.titel)}` : ""}<small>${h.vragen} vragen in de vragenbank</small></span></label>`).join("")}</div>
+    <p class="hint">Het examen telt ${EXAMEN_VRAGEN} vragen. Een hoofdstuk met meer vragen in de vragenbank krijgt er meer.</p>
+    <p class="qerr" id="exErr" role="alert" hidden></p>`;
+}
+
+async function startExam(mode) {
+  const box = $("test");
+  const ids = [...box.querySelectorAll(".picks input:checked")].map(i => i.value);
+  const err = $("exErr");
+  if (!ids.length) { err.textContent = "Kies minstens één hoofdstuk."; err.hidden = false; return; }
+  lsSet(key("keuze"), ids);
+  const ex = exam;
+  const controls = [...box.querySelectorAll("button, input")];
+  controls.forEach(b => { b.disabled = true; });
+  let parts;
+  try {
+    parts = await Promise.all(ids.map(loadChapter));
+    await Promise.all(parts.map(syncSeen));
+  } catch (e) {
+    if (exam !== ex) return;
+    controls.forEach(b => { b.disabled = false; });
+    err.textContent = e.message || "De hoofdstukken konden niet geladen worden.";
+    err.hidden = false;
+    return;
+  }
+  if (exam !== ex || state) return;
+  ch = mergeChapters(parts);
+  examSub();
+  newTest(mode);
 }
 
 function showBar(on) {
@@ -224,21 +336,25 @@ async function showChooser() {
   // zonder server (of zonder sleutel om te verbeteren) kan er niets verbeterd worden: meteen meerkeuze
   const s = await serverStatus();
   if (ch !== c || state) return;   // intussen naar een ander hoofdstuk of al een toets gestart
-  if (!s.verbeteren) return newTest("mc");
+  if (!s.verbeteren && !exam) return newTest("mc");
   showBar(false);
   $("result").hidden = true;
   $("timer").textContent = "0:00";
   $("timer").classList.remove("warn");
   const last = lsGet(LS_MODE, "mc");
-  $("test").innerHTML = `<div class="panel chooser">
-    <h2>Hoe wil je deze toets maken?</h2>
-    <div class="modes">
+  const wat = exam ? "het examen" : "deze toets";
+  // zonder verbeteren (geen server): enkel meerkeuze; bij een examen eerst de hoofdstukken kiezen
+  const modes = s.verbeteren ? `<div class="modes">
       <button type="button" class="mode${last === "mc" ? " last" : ""}" data-mode="mc"><b>Meerkeuze</b><span>Kies telkens uit enkele antwoorden. Na het indienen zie je wat juist was.</span></button>
       <button type="button" class="mode${last === "open" ? " last" : ""}" data-mode="open"><b>Zelf antwoorden</b><span>Typ bij elke vraag zelf je antwoord en krijg meteen verbetering. Een paar vragen hebben toch keuzes.</span></button>
-    </div>
+    </div>` : `<div class="row"><button type="button" class="btn primary" data-mode="mc">Start het examen</button></div>`;
+  $("test").innerHTML = `<div class="panel chooser">
+    ${exam ? examSetupHtml() : ""}
+    ${s.verbeteren ? `<h2>Hoe wil je ${wat} maken?</h2>` : ""}
+    ${modes}
   </div>`;
   renderHistory();
-  $("test").querySelector(".mode.last")?.focus({ preventScroll: true });
+  if (!exam) $("test").querySelector(".mode.last")?.focus({ preventScroll: true });
 }
 
 // Verdeel de 20 vragen over de onderdelen, in verhouding tot hun aantal vragen in de bank
@@ -263,28 +379,42 @@ export function allocate(counts, total = VRAGEN_PER_TOETS) {
   return alloc;
 }
 
-function pickQuestions() {
-  let seen = lsGet(key("seen"), []).filter(i => ch.vragen[i]);
-  const picked = [];
-  const ids = ch.onderdelen.map((_, sec) => ch.vragen.map((q, i) => q.o === sec ? i : -1).filter(i => i >= 0));
-  const alloc = allocate(ids.map(l => l.length));
+// Kies `total` vragen uit hoofdstuk c, verdeeld over zijn onderdelen; vragen die je al kreeg, eerst overslaan.
+function pickFrom(c, total) {
+  const k = `gebuisd.${c.id}.seen`;
+  let seen = lsGet(k, []).filter(i => c.vragen[i]);
+  let picked = [];
+  const ids = c.onderdelen.map((_, sec) => c.vragen.map((q, i) => q.o === sec ? i : -1).filter(i => i >= 0));
+  const alloc = allocate(ids.map(l => l.length), total);
   ids.forEach((secIds, sec) => {
     let fresh = secIds.filter(i => !seen.includes(i));
     if (fresh.length < alloc[sec]) {
       // alle vragen van dit onderdeel gezien: opnieuw beginnen
-      seen = seen.filter(i => ch.vragen[i].o !== sec);
+      seen = seen.filter(i => c.vragen[i].o !== sec);
       fresh = secIds;
     }
     picked.push(...shuffle(fresh).slice(0, alloc[sec]));
   });
+  // minder vragen dan onderdelen (kan bij een examen): elk onderdeel kreeg er één, houd er willekeurig `total` over
+  if (picked.length > total) { const keep = new Set(shuffle(picked).slice(0, total)); picked = picked.filter(i => keep.has(i)); }
   const all = seen.concat(picked);
-  lsSet(key("seen"), all);
-  if (account.loggedIn()) account.putSeen(ch.id, all).catch(() => {});
+  lsSet(k, all);
+  if (account.loggedIn()) account.putSeen(c.id, all).catch(() => {});
   return picked;
 }
 
+// Testexamen: de vragen over de hoofdstukken verdelen naar het aantal vragen in hun vragenbank.
+// De gekozen vragen tellen ook als "al gekregen" voor de gewone toets van dat hoofdstuk.
+function pickExam() {
+  const alloc = allocate(ch.parts.map(c => c.vragen.length), EXAMEN_VRAGEN);
+  const out = [];
+  let off = 0;
+  ch.parts.forEach((c, i) => { out.push(...pickFrom(c, alloc[i]).map(x => x + off)); off += c.vragen.length; });
+  return out;
+}
+
 function newTest(mode = "mc") {
-  const ids = pickQuestions();
+  const ids = ch.examen ? pickExam() : pickFrom(ch, VRAGEN_PER_TOETS);
   lsSet(LS_MODE, mode);
   checking = new Set();
   showBar(true);
@@ -298,7 +428,8 @@ function newTest(mode = "mc") {
     submitted: false,
     start: Date.now(),
     elapsed: 0,
-    limit: Number($("limit").value) || 0
+    limit: Number($("limit").value) || 0,
+    ...(ch.examen ? { chs: ch.chs, chn: ch.chn } : {})
   };
   saveRun();
   render();
@@ -332,7 +463,7 @@ function updateTimer() {
 
 function startTimer() { clearInterval(tick); updateTimer(); tick = setInterval(updateTimer, 500); }
 
-function secLabel(s) { return ch.onderdelen[s].nr || String(s + 1); }
+function secLabel(s) { return ch.onderdelen[s].nr || (ch.examen ? "•" : String(s + 1)); }
 
 function render() {
   let html = "";
@@ -416,7 +547,8 @@ async function checkOpen(qi) {
   busy.add(qi);
   rerenderQ(qi);
   try {
-    const r = await api("/verbeter", { method: "POST", body: { hoofdstuk: ch.id, index: id, vraag: ch.vragen[id].v, antwoord } });
+    const q = ch.vragen[id];
+    const r = await api("/verbeter", { method: "POST", body: { hoofdstuk: q.src || ch.id, index: q.si ?? id, vraag: q.v, antwoord } });
     busy.delete(qi);
     if (state !== run || state.submitted) return;
     state.open[qi] = { t: antwoord, ok: !!r.juist, fb: r.feedback || "" };
@@ -450,9 +582,9 @@ function updateProgress() {
 
 function verdict(s, n) {
   const p = s / n;
-  if (p >= .9) return "Uitstekend! Je beheerst dit hoofdstuk.";
+  if (p >= .9) return `Uitstekend! Je beheerst ${ch.examen ? "deze leerstof" : "dit hoofdstuk"}.`;
   if (p >= .7) return "Goed gedaan. Bekijk de fouten nog even.";
-  if (p >= .5) return "Voldoende. Herhaal de onderdelen met de meeste fouten.";
+  if (p >= .5) return `Voldoende. Herhaal ${ch.examen ? "de hoofdstukken" : "de onderdelen"} met de meeste fouten.`;
   return "Nog niet voldoende. Lees de theorie opnieuw en probeer nog een toets.";
 }
 
@@ -490,7 +622,7 @@ function submit(force) {
   const onderdelen = ch.onderdelen.map((o, sec) => {
     let ok = 0, tot = 0;
     state.ids.forEach((id, qi) => { if (ch.vragen[id].o === sec) { tot++; if (state.answers[qi] === 0) ok++; } });
-    return [o.nr || String(sec + 1), ok, tot];
+    return [o.nr || (ch.examen ? o.titel.slice(0, 10) : String(sec + 1)), ok, tot];
   }).filter(o => o[2]);
   const entry = { d: Date.now(), s: score(), n: state.ids.length, t: Math.round(state.elapsed), o: onderdelen, m: state.mode };
   const hist = lsGet(key("hist"), []);
@@ -564,8 +696,9 @@ function histRow(ts, s, n, t) {
 /* ---------- Events ---------- */
 
 $("test").addEventListener("click", e => {
-  const m = e.target.closest(".mode");
-  if (m) { newTest(m.dataset.mode); return; }
+  const m = e.target.closest("[data-mode]");
+  if (m) { if (exam) startExam(m.dataset.mode); else newTest(m.dataset.mode); return; }
+  if (e.target.closest(".picks")) { const err = $("exErr"); if (err) err.hidden = true; return; }
   const c = e.target.closest("[data-check]");
   if (c) { checkOpen(Number(c.dataset.check)); return; }
   const b = e.target.closest(".opt");

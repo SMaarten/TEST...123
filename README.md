@@ -12,6 +12,15 @@ Oefentoetsen per vak en hoofdstuk voor het secundair onderwijs. Iedereen kan zon
   - De laatste keuze wordt onthouden en voorgeselecteerd.
 - Elke toets heeft **20 vragen**, verdeeld over de onderdelen van het hoofdstuk in verhouding tot het aantal vragen per onderdeel in de vragenbank (elk onderdeel minstens één vraag). Vragen die je al kreeg, komen pas terug als een onderdeel op is.
 - Na het indienen: score, verbetering met uitleg en score per onderdeel. Optionele tijdslimiet.
+
+**Testexamen (per vak en jaar)**
+- Heeft een vak in een jaar minstens twee hoofdstukken, dan staat bij dat vak op de startpagina een kaart **Testexamen** (`#/examen/<id>`, bv. `#/examen/examen-wiskunde-1`).
+- De leerling vinkt aan welke hoofdstukken in het examen komen (de laatste keuze wordt onthouden) en kiest daarna meerkeuze of zelf antwoorden, net als bij een gewone toets.
+- Een examen telt altijd **40 vragen** (`EXAMEN_VRAGEN` in `js/util.js`), verdeeld over de gekozen hoofdstukken naar het aantal vragen in hun vragenbank (elk hoofdstuk minstens één). Binnen een hoofdstuk worden de vragen verdeeld over de onderdelen, zoals bij een gewone toets.
+- De vragen tellen ook als "al gekregen" voor de gewone toets van dat hoofdstuk, zodat je niet steeds dezelfde vragen ziet.
+- Na het indienen: score, verbetering en score per hoofdstuk. Het resultaat wordt bewaard onder het id van het examen (`examen-<vak>-<jaar>`), in de browser of in je account. Het staat bij **Mijn account** en als aparte kolom in het klasoverzicht van de leerkracht.
+- Een lopend examen wordt bewaard en hervat, tenzij een van de hoofdstukken intussen veranderd is.
+- Kosten: een meerkeuze-examen kost niets (alles gebeurt in de browser). Bij zelf antwoorden kost elk verbeterd antwoord hetzelfde als bij een gewone toets (één korte aanroep naar Claude Haiku); het bestaande dagplafond van 5 000 verbeteringen blijft gelden.
 - Zonder login worden scores, de al gekregen vragen en een lopende toets enkel in de browser bewaard.
 
 **Bovenaan elke pagina**
@@ -51,7 +60,7 @@ Oefentoetsen per vak en hoofdstuk voor het secundair onderwijs. Iedereen kan zon
 ```
 index.html            pagina (startpagina, toets, voorstel, beheer)
 css/style.css
-js/app.js             startpagina, toets en routering
+js/app.js             startpagina, toets, testexamen en routering
 js/account.js         inloggen en account maken, mijn account, klassen (leerkracht), privacy
 js/voorstel.js        voorstelformulier
 js/beheer.js          beheer (login, voorstellen, nakijken, hoofdstukken, instellingen)

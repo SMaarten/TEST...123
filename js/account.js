@@ -1,5 +1,5 @@
 // Account van leerlingen en leerkrachten: inloggen, historiek, klassen en privacy.
-import { lsGet, lsSet, lsDel, esc, fmt } from "./util.js";
+import { lsGet, lsSet, lsDel, esc, fmt, examFor } from "./util.js";
 import { api, apiUrl, user, setUser, logoutUser, serverStatus } from "./api.js";
 import { loadCatalog } from "./app.js";
 
@@ -166,7 +166,13 @@ export async function renderMine(root) {
   catch (e) { if (e.status === 401) return loginFirst("#/mijn"); root.innerHTML = `<p class="panel msg err">${esc(e.message)}</p>`; return; }
   setUser({ ...user(), naam: me.naam, rol: me.rol });
   renderAccountBar();
-  const titel = id => { const h = cat.find(c => c.id === id); return h ? `${h.vak} · ${h.nr ? "H" + h.nr + " " : ""}${h.titel}` : id; };
+  const titel = id => {
+    const h = cat.find(c => c.id === id);
+    if (h) return `${h.vak} · ${h.nr ? "H" + h.nr + " " : ""}${h.titel}`;
+    const ex = examFor(id, cat);
+    return ex ? `${ex.vak} · Testexamen${ex.graad ? " " + ex.graad : ""}` : id;
+  };
+  const link = id => /^examen-/.test(id) ? `#/examen/${encodeURIComponent(id)}` : `#/toets/${encodeURIComponent(id)}`;
   const per = new Map();
   for (const r of hist) { if (!per.has(r.hoofdstuk)) per.set(r.hoofdstuk, []); per.get(r.hoofdstuk).push(r); }
 
@@ -179,7 +185,7 @@ export async function renderMine(root) {
     ${[...per].map(([id, list]) => {
       const avg = Math.round(list.reduce((a, r) => a + r.score / r.n, 0) / list.length * 100);
       return `<section class="panel hist">
-        <h3><a href="#/toets/${encodeURIComponent(id)}">${esc(titel(id))}</a> <span class="muted" style="font-weight:400;font-size:14px">· gemiddeld ${avg}% over ${list.length} toets${list.length > 1 ? "en" : ""}</span></h3>
+        <h3><a href="${link(id)}">${esc(titel(id))}</a> <span class="muted" style="font-weight:400;font-size:14px">· gemiddeld ${avg}% over ${list.length} toets${list.length > 1 ? "en" : ""}</span></h3>
         <ol>${list.slice(0, 20).map(r => `<li><span class="muted">${tijdstip(r.datum)}</span><span class="hb"><i style="width:${r.score / r.n * 100}%"></i></span><b>${r.score}/${r.n}</b><span class="t muted">${fmt(r.tijd)}</span></li>`).join("")}</ol>
       </section>`;
     }).join("")}
@@ -293,7 +299,12 @@ async function renderClass(root, id) {
   try { [d, cat] = await Promise.all([api(`/klassen/${encodeURIComponent(id)}`, { auth: true }), loadCatalog().catch(() => [])]); }
   catch (e) { root.innerHTML = `<p class="panel msg err">${esc(e.message)}</p>`; return; }
   const chapters = [...new Set(d.resultaten.map(r => r.hoofdstuk))];
-  const info = hid => cat.find(c => c.id === hid);
+  const info = hid => {
+    const h = cat.find(c => c.id === hid);
+    if (h) return { vak: h.vak, kop: `${h.vak} H${h.nr}`, titel: h.titel, nr: h.nr };
+    const ex = examFor(hid, cat);
+    return ex ? { vak: ex.vak, kop: `${ex.vak} examen`, titel: "Testexamen", nr: "999" } : null;
+  };
   chapters.sort((a, b) => (info(a)?.vak || a).localeCompare(info(b)?.vak || b, "nl") || (parseFloat(info(a)?.nr) || 0) - (parseFloat(info(b)?.nr) || 0));
   const cell = (uid, hid) => {
     const r = d.resultaten.find(x => x.gebruiker === uid && x.hoofdstuk === hid);
@@ -307,7 +318,7 @@ async function renderClass(root, id) {
     </header>
     <section class="panel">
       ${d.leden.length ? `<div class="tablewrap"><table class="overview">
-        <thead><tr><th>Leerling</th>${chapters.map(h => `<th>${esc(info(h) ? `${info(h).vak} H${info(h).nr}` : h)}<br><span class="muted">${esc(info(h)?.titel || "")}</span></th>`).join("")}<th></th></tr></thead>
+        <thead><tr><th>Leerling</th>${chapters.map(h => `<th>${esc(info(h)?.kop || h)}<br><span class="muted">${esc(info(h)?.titel || "")}</span></th>`).join("")}<th></th></tr></thead>
         <tbody>${d.leden.map(l => `<tr><th>${esc(l.naam || l.email || "leerling")}<br><span class="muted">lid sinds ${datum(l.sinds)}</span></th>${chapters.map(h => cell(l.id, h)).join("")}<td><button class="btn small danger" type="button" data-rm="${esc(l.id)}">Uit klas</button></td></tr>`).join("")}</tbody>
       </table></div>` : `<p class="hint">Nog geen leerlingen. Geef hen de klascode <code>${esc(d.klas.code)}</code>; ze vullen die in bij "Mijn account".</p>`}
       ${d.leden.length && !chapters.length ? `<p class="hint">Nog geen toetsen gemaakt sinds de leerlingen lid werden.</p>` : ""}
