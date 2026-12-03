@@ -42,12 +42,15 @@ Oefentoetsen per vak en hoofdstuk voor het secundair onderwijs. Het doel: leerli
 - Het resultaat wordt bewaard onder `opdracht-<id>`. De leerkracht ziet per opdracht hoeveel leerlingen ze maakten en per leerling de laatste en beste score. Bij een opdracht is er geen *Oefenen*-blok: het is een toets.
 - Een opdracht verwijderen haalt ze weg bij de leerlingen; hun scores blijven in hun eigen historiek.
 
+**Hoe het werkt**
+- Bovenaan elke pagina (en onderaan de startpagina) staat **Hoe het werkt** (`#/uitleg`, tekst in `js/uitleg.js`): een stappenschema van cursus insturen tot toets maken, en uitleg over toetsen, het testexamen, oefenen, accounts, leerkrachten en wat je doet als iets niet klopt. Zoals op alle pagina's voor bezoekers wordt Claude er niet genoemd ("de vragen worden automatisch gemaakt"). Pas de tekst aan als de werking van de site verandert.
+
 **Contact**
 - Bovenaan elke pagina (en onderaan de startpagina) staat **Contact** (`#/contact`): een formulier om de beheerder een probleem, vraag of idee te sturen. Naam en e-mailadres mogen leeg; wie een antwoord wil, vult een e-mailadres in. Ingelogd wordt ook het account meegestuurd, en altijd de pagina waar de bezoeker vandaan kwam.
 - Berichten komen in **Beheer → Berichten** (er wordt geen mail verstuurd). Max. 5 berichten per uur per IP-adres en 100 per dag in totaal.
 
 **Bovenaan elke pagina**
-- Links een **Home**-knop (naar de startpagina) en het kruimelpad; rechts **Contact** en **Inloggen**, of na het inloggen je naam (en **Mijn klassen** voor leerkrachten).
+- Links een **Home**-knop (naar de startpagina) en het kruimelpad; rechts **Hoe het werkt**, **Contact** en **Inloggen**, of na het inloggen je naam (en **Mijn klassen** voor leerkrachten).
 
 **Account (optioneel, voor leerlingen en leerkrachten)**
 - Via **Inloggen** → **Account maken** kiest iedereen zelf een gebruikersnaam (3 tot 30 tekens: letters, cijfers, `.`, `_`, `-`; hoofdletters maken niet uit), een naam (mag leeg; zichtbaar voor de leerkracht van een klas) en een wachtwoord van minstens 8 tekens.
@@ -63,7 +66,7 @@ Oefentoetsen per vak en hoofdstuk voor het secundair onderwijs. Het doel: leerli
 - Via **+ Hoofdstuk toevoegen** stuurt een ingelogde gebruiker de cursus in: vak, jaar, hoofdstuk, optioneel titel en opmerking, plus de leerstof als PDF, foto's of tekst (samen max. 30 MB, max. 20 bestanden). Foto's worden in de browser verkleind.
 - De bestanden gaan via de server naar de bestandsopslag van Claude en blijven daar bewaard tot de beheerder het voorstel verwijdert. Uploads waarvoor nooit een voorstel verstuurd werd, worden na een dag opgeruimd.
 - Naam en e-mail van de indiener komen van het account.
-- Op de pagina's voor bezoekers (startpagina, toets, verbetering bij zelf antwoorden, voorstelformulier, foutmeldingen bij het insturen) wordt Claude nergens vermeld. Alleen de beheerpagina noemt de diensten die erachter zitten.
+- Op de pagina's voor bezoekers (startpagina, toets, verbetering bij zelf antwoorden, voorstelformulier, foutmeldingen bij het insturen, "Hoe het werkt", contact) wordt Claude nergens vermeld. Alleen de beheerpagina noemt de diensten die erachter zitten.
 
 **Beheer (alleen admin, met wachtwoord)**
 - Via het linkje **Beheer** onderaan de startpagina.
@@ -88,6 +91,8 @@ css/style.css
 js/app.js             startpagina, toets, testexamen, opdracht, oefenen (fouten, onderdeel, flitskaarten), melden, routering
 js/account.js         inloggen en account maken, mijn account, klassen en opdrachten (leerkracht), privacy
 js/voorstel.js        voorstelformulier
+js/uitleg.js          pagina "Hoe het werkt"
+js/contact.js         contactformulier
 js/beheer.js          beheer (login, voorstellen, meldingen, nakijken en vragen aanpassen, hoofdstukken, instellingen)
 js/api.js             aanroepen naar de server
 js/config.js          adres van de server (API_URL)

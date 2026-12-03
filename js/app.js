@@ -111,6 +111,10 @@ async function route() {
     } else if (page === "opdracht" && arg) {
       show("viewTest");
       await openAssignment(decodeURIComponent(arg));
+    } else if (page === "uitleg") {
+      const root = page2("Hoe het werkt", "Hoe het werkt");
+      const mod = await import("./uitleg.js");
+      mod.renderUitleg(root);
     } else if (page === "contact") {
       const root = page2("Contact", "Contact");
       const mod = await import("./contact.js");

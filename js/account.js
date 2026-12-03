@@ -28,7 +28,8 @@ export const getAssignment = id => api(`/opdrachten/${encodeURIComponent(id)}`, 
 export async function renderAccountBar() {
   const el = document.getElementById("account");
   const u = user();
-  const contact = `<a href="#/contact" class="acc contact" title="Contacteer de beheerder: een probleem, vraag of idee">Contact</a>`;
+  const contact = `<a href="#/uitleg" class="acc uitleg" title="Uitleg: hoe de site werkt, van cursus insturen tot toets maken">Hoe het werkt</a>`
+    + `<a href="#/contact" class="acc contact" title="Contacteer de beheerder: een probleem, vraag of idee">Contact</a>`;
   if (u) {
     el.innerHTML = `${contact}${u.rol === "leerkracht" ? `<a href="#/klassen" class="acc">Mijn klassen</a>` : ""}<a href="#/mijn" class="acc" title="Mijn account">${esc(u.naam || "Mijn account")}</a>`;
     return;

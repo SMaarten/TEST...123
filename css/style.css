@@ -316,3 +316,25 @@ fieldset.soorten legend { font-weight: 700; margin-bottom: 6px; padding: 0; }
 fieldset.soorten label { display: flex; gap: 6px; align-items: center; }
 .vs.nieuw { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
 @media (max-width: 560px) { .account .acc.contact { padding: 3px 9px; } }
+
+/* hoe het werkt */
+.uitleg + .uitleg { margin-top: 14px; }
+.uitleg h2 { font-size: 22px; margin: 0 0 12px; }
+.uitleg.prose h2 { margin: 22px 0 8px; }
+.uitleg.prose h2:first-child { margin-top: 0; }
+.uitleg.prose ol, .uitleg.prose ul { padding-left: 22px; }
+.uitleg.prose li { margin-bottom: 4px; }
+.flow { list-style: none; margin: 0 0 12px; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; counter-reset: none; }
+.flow li { position: relative; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--paper); }
+.flow li:not(:last-child)::after { content: "→"; position: absolute; right: -10px; top: 18px; transform: translateX(50%); color: var(--accent); font-weight: 700; z-index: 1; }
+.flow li:last-child { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.flow .stap { width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font-weight: 800; display: grid; place-items: center; font-size: 15px; }
+.flow b { display: block; margin-bottom: 4px; }
+.flow p { margin: 0; font-size: 14px; color: var(--muted); }
+@media (max-width: 860px) {
+  .flow { grid-template-columns: 1fr; }
+  .flow li { flex-direction: row; align-items: flex-start; }
+  .flow .stap { flex: none; }
+  .flow li:not(:last-child)::after { content: "↓"; right: auto; left: 26px; top: auto; bottom: -15px; transform: none; }
+}
+@media (max-width: 420px) { .account .acc.uitleg, .account .acc.contact { padding: 3px 8px; } }
