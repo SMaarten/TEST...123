@@ -545,6 +545,16 @@ async function handle(req, env, ctx) {
   if ((r = ap.match(/^\/berichten\/(\d+)$/)) && m === "DELETE") return json(await oefenen.deleteMessage(env, r[1]));
   if ((r = ap.match(/^\/meldingen\/(\d+)$/)) && m === "DELETE") return json(await oefenen.deleteReport(env, r[1]));
   if (m === "GET" && ap === "/gebruikers") return json(await users.listUsers(env));
+  if (m === "POST" && ap === "/gebruikers") {
+    // account maken, en meteen in de gekozen klassen zetten
+    const b = await req.json().catch(() => ({}));
+    const u = await lokaal.adminCreate(b, env);
+    if (Array.isArray(b.klassen) && b.klassen.length) await users.setClasses(env, u.id, b);
+    return json(u, 201);
+  }
+  if ((r = ap.match(/^\/gebruikers\/([\w-]+)\/klassen$/)) && m === "PUT") return json(await users.setClasses(env, r[1], await req.json().catch(() => null)));
+  if (m === "GET" && ap === "/klassen") return json(await users.allClasses(env));
+  if (m === "POST" && ap === "/klassen") return json(await users.adminCreateClass(env, await req.json().catch(() => null)), 201);
   if ((r = ap.match(/^\/gebruikers\/([\w-]+)$/)) && m === "PUT") return json(await users.setRole(env, r[1], await req.json().catch(() => null)));
   if ((r = ap.match(/^\/gebruikers\/([\w-]+)$/)) && m === "DELETE") return json(await users.deleteUser(env, r[1]));
   if ((r = ap.match(/^\/gebruikers\/([\w-]+)\/wachtwoord$/)) && m === "PUT") return json(await lokaal.adminReset(req, env, r[1]));

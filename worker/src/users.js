@@ -179,17 +179,57 @@ export async function classOverview(env, u, id) {
 export async function listUsers(env) {
   const r = await env.DB.prepare(
     `SELECT g.id, g.naam, g.email, g.provider, CASE WHEN g.provider = 'lokaal' THEN g.sub ELSE '' END AS gebruikersnaam, g.rol, g.aangemaakt, g.laatst,
-            (SELECT COUNT(*) FROM resultaten r WHERE r.gebruiker = g.id) AS toetsen
+            (SELECT COUNT(*) FROM resultaten r WHERE r.gebruiker = g.id) AS toetsen,
+            (SELECT GROUP_CONCAT(l.klas) FROM leden l WHERE l.gebruiker = g.id) AS klassen
      FROM gebruikers g ORDER BY g.rol DESC, g.naam LIMIT 2000`
+  ).all();
+  return r.results.map(u => ({ ...u, klassen: u.klassen ? u.klassen.split(",") : [] }));
+}
+
+// Admin: rol en/of naam aanpassen (enkel wat meegestuurd wordt).
+export async function setRole(env, id, body) {
+  const g = await env.DB.prepare("SELECT rol, naam FROM gebruikers WHERE id = ?").bind(id).first();
+  if (!g) throw new Fout(404, "Gebruiker niet gevonden.");
+  const rol = body?.rol === undefined ? g.rol : body.rol === "leerkracht" ? "leerkracht" : "leerling";
+  const naam = body?.naam === undefined ? g.naam : clean(body.naam, 100);
+  await env.DB.prepare("UPDATE gebruikers SET rol = ?, naam = ? WHERE id = ?").bind(rol, naam, id).run();
+  return { ok: true, rol, naam };
+}
+
+// Admin: alle klassen met hun leerkracht.
+export async function allClasses(env) {
+  const r = await env.DB.prepare(
+    `SELECT k.id, k.naam, k.code, k.aangemaakt, g.id AS leerkracht, g.naam AS leerkrachtNaam,
+            (SELECT COUNT(*) FROM leden l WHERE l.klas = k.id) AS leden
+     FROM klassen k JOIN gebruikers g ON g.id = k.leerkracht ORDER BY g.naam, k.naam`
   ).all();
   return r.results;
 }
 
-export async function setRole(env, id, body) {
-  const rol = body?.rol === "leerkracht" ? "leerkracht" : "leerling";
-  const r = await env.DB.prepare("UPDATE gebruikers SET rol = ? WHERE id = ?").bind(rol, id).run();
-  if (!r.meta.changes) throw new Fout(404, "Gebruiker niet gevonden.");
-  return { ok: true, rol };
+// Admin: een klas maken voor een leerkracht (bv. een leerkracht die nog geen klas heeft).
+export async function adminCreateClass(env, body) {
+  const t = await env.DB.prepare("SELECT id, rol FROM gebruikers WHERE id = ?").bind(String(body?.leerkracht || "")).first();
+  if (!t || t.rol !== "leerkracht") throw new Fout(400, "Kies een leerkracht. Geef de gebruiker eerst de rol leerkracht.");
+  return createClass(env, t, body);
+}
+
+// Admin: de klassen van een gebruiker instellen. Wie al lid was, blijft dat met de oorspronkelijke datum
+// (de leerkracht ziet enkel toetsen van na het lid worden); nieuwe klassen tellen vanaf nu.
+export async function setClasses(env, id, body) {
+  const want = [...new Set(Array.isArray(body?.klassen) ? body.klassen.map(String) : [])].slice(0, 50);
+  if (!(await env.DB.prepare("SELECT 1 FROM gebruikers WHERE id = ?").bind(id).first())) throw new Fout(404, "Gebruiker niet gevonden.");
+  if (want.length) {
+    const ok = await env.DB.prepare(`SELECT COUNT(*) AS n FROM klassen WHERE id IN (${want.map(() => "?").join(",")})`).bind(...want).first();
+    if (ok.n !== want.length) throw new Fout(400, "Een van de gekozen klassen bestaat niet (meer).");
+  }
+  const now = Date.now();
+  await env.DB.batch([
+    want.length
+      ? env.DB.prepare(`DELETE FROM leden WHERE gebruiker = ? AND klas NOT IN (${want.map(() => "?").join(",")})`).bind(id, ...want)
+      : env.DB.prepare("DELETE FROM leden WHERE gebruiker = ?").bind(id),
+    ...want.map(k => env.DB.prepare("INSERT OR IGNORE INTO leden (klas, gebruiker, sinds) VALUES (?, ?, ?)").bind(k, id, now))
+  ]);
+  return { ok: true, klassen: want };
 }
 
 export async function deleteUser(env, id) {

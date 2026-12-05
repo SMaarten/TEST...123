@@ -41,7 +41,7 @@ Inloggen met een zelfgekozen gebruikersnaam en wachtwoord werkt meteen, zonder e
 - **Microsoft**: [Microsoft Entra](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade) → *Nieuwe registratie* → *Accounts in elke organisatiemap en persoonlijke Microsoft-accounts* → platform *Web* met de redirect URI → *Certificaten en geheimen* → nieuw clientgeheim. In veel schoolomgevingen mogen leerlingen zelf geen toestemming geven aan een externe app; dan moet de ICT-beheerder van de school de app eenmalig goedkeuren (*admin consent*).
 - **Smartschool**: aanvragen via het [aanvraagformulier voor scholen](https://www.smartschool.be/oauth/oauth-aanvraagformulier-voor-scholen/) (meer uitleg op [smartschool.be/OAuth](https://smartschool.be/OAuth)), met scope `userinfo` en de redirect URI. Vul naast client ID en secret ook het adres van de school in (`https://<school>.smartschool.be`). Smartschool geeft geen e-mailadres door, enkel naam en een vaste id. Co-accounts (ouders) worden geweigerd.
 
-Iedereen die inlogt, is eerst *leerling*. Leerkrachten geef je de rol *leerkracht* onder **Beheer → Gebruikers**.
+Iedereen die zelf een account maakt, is eerst *leerling*. Leerkrachten geef je de rol *leerkracht* onder **Beheer → Gebruikers**. Daar kan de beheerder ook zelf accounts maken, gebruikers in klassen zetten en klassen maken voor een leerkracht.
 
 ## Aanpassen
 

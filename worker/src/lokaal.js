@@ -36,6 +36,20 @@ const normName = s => String(s || "").trim().toLowerCase();
 export async function register(req, env) {
   await rateLimit(env, "registreer", ip(req), 5, 3600);
   const b = await req.json().catch(() => ({}));
+  const { id } = await createAccount(env, b, "leerling");
+  return issueSession(env, id);
+}
+
+// Admin: een account aanmaken voor iemand anders (bv. een leerkracht of een leerling zonder e-mail).
+// De beheerder geeft gebruikersnaam en (tijdelijk) wachtwoord door; de gebruiker wijzigt het daarna bij Mijn account.
+export async function adminCreate(b, env) {
+  b = b || {};
+  const rol = b.rol === "leerkracht" ? "leerkracht" : "leerling";
+  return { ok: true, ...(await createAccount(env, b, rol)), rol };
+}
+
+// Gedeeld door registreren en de beheerder: dezelfde controles, wachtwoord enkel als hash.
+async function createAccount(env, b, rol) {
   const gebruikersnaam = normName(b.gebruikersnaam);
   if (!NAAM_RE.test(gebruikersnaam)) throw new Fout(400, "Kies een gebruikersnaam van 3 tot 30 tekens: letters, cijfers, punt, liggend streepje of koppelteken.");
   const naam = clean(b.naam, 100) || gebruikersnaam;
@@ -45,14 +59,14 @@ export async function register(req, env) {
   const id = crypto.randomUUID(), now = Date.now();
   try {
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO gebruikers (id, provider, sub, naam, email, rol, aangemaakt, laatst) VALUES (?, 'lokaal', ?, ?, '', 'leerling', ?, ?)").bind(id, gebruikersnaam, naam, now, now),
+      env.DB.prepare("INSERT INTO gebruikers (id, provider, sub, naam, email, rol, aangemaakt, laatst) VALUES (?, 'lokaal', ?, ?, '', ?, ?, ?)").bind(id, gebruikersnaam, naam, rol, now, now),
       env.DB.prepare("INSERT INTO wachtwoorden (gebruiker, hash, gewijzigd) VALUES (?, ?, ?)").bind(id, await hashPassword(b.wachtwoord), now)
     ]);
   } catch (e) {
     if (/UNIQUE/i.test(String(e))) throw new Fout(409, "Deze gebruikersnaam is al in gebruik. Kies een andere.");
     throw e;
   }
-  return issueSession(env, id);
+  return { id, gebruikersnaam, naam };
 }
 
 export async function login(req, env) {
