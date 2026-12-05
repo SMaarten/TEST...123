@@ -69,19 +69,31 @@ Oefentoetsen per vak en hoofdstuk voor het secundair onderwijs. Het doel: leerli
 - Op de pagina's voor bezoekers (startpagina, toets, verbetering bij zelf antwoorden, voorstelformulier, foutmeldingen bij het insturen, "Hoe het werkt", contact) wordt Claude nergens vermeld. Alleen de beheerpagina noemt de diensten die erachter zitten.
 
 **Beheer (alleen admin, met wachtwoord)**
-- Via het linkje **Beheer** onderaan de startpagina.
+- Via het linkje **Beheer** onderaan de startpagina. Beheer is ingedeeld in tabbladen, in de volgorde van het werk. Het gekozen tabblad staat in de URL (`#/beheer/<tab>`), dus herladen houdt je op dezelfde plek. Pijltjes links/rechts wisselen van tabblad. Een teller op **Hoofdstukken** en **Feedback** toont wat nog moet gebeuren.
+
+*Te doen* (`#/beheer/todo`, standaard)
+- Overzicht van wat wacht: vragenbanken klaar om na te kijken, het hoofdstuk dat in Nakijken staat, nieuwe voorstellen, mislukte opdrachten, gemelde vragen en nieuwe berichten. Elke regel heeft een knop die meteen naar de juiste plek gaat. Onderaan: aantal hoofdstukken online en aantal accounts.
+
+*Hoofdstukken* (`#/beheer/hoofdstukken`): voorstel → vragen laten maken → nakijken → online zetten
 - **Voorstellen**: per voorstel *Vragen laten maken*. Claude (Opus 5.5) leest de cursus en bepaalt zelf hoeveel vragen nodig zijn om de leerstof te dekken (minstens 60, zodat er minstens drie verschillende toetsen mogelijk zijn).
   - Dat gebeurt als **batch-opdracht** bij Claude: meestal klaar binnen enkele minuten tot een uur (maximaal 24 uur), aan de halve prijs. Het tabblad mag dicht; de status (*Claude maakt de vragen…*, gestart om …) staat bij het voorstel en de pagina kijkt om de 20 seconden of het klaar is.
   - Mislukt de opdracht (fout bij Claude, of na 24 uur vervallen), dan staat de reden bij het voorstel, ook als je de pagina later opnieuw opent, en kan je meteen opnieuw *Vragen laten maken*.
-  - Is het klaar, dan verschijnt **Resultaat nakijken**. Het resultaat blijft op de server bewaard tot je opnieuw vragen laat maken of het voorstel verwijdert; de kostprijs wordt getoond.
+  - De knoppen volgen de toestand van het voorstel: **Resultaat nakijken** als er een nieuwe vragenbank klaarstaat (ook als die gemaakt werd nadat het hoofdstuk al online stond); **Naar Nakijken** als die vragen nu in Nakijken staan; is het hoofdstuk online en is er niets nieuws, dan het label *online gezet* met enkel een gewone knop **Opnieuw nakijken**. Een hoofdstuk dat langs een andere weg online kwam (bv. via Bewerken of een JSON-bestand) wordt herkend aan vak, jaar en nummer.
+  - Het resultaat blijft op de server bewaard tot je opnieuw vragen laat maken of het voorstel verwijdert; de kostprijs wordt getoond bij het ophalen.
   - Waarom een batch: het gratis plan van Cloudflare laat de server maar enkele milliseconden rekentijd per aanvraag toe. Het antwoord van Claude live doorsturen (zoals vroeger) overschreed dat en brak af met *De verbinding met de server werd onderbroken*.
-- **Berichten**: wat bezoekers via **Contact** stuurden, nieuwe bovenaan en gemarkeerd. Per bericht: soort, naam, account, e-mailadres, de pagina waar het verstuurd werd, en de knoppen **Antwoorden** (opent je mailprogramma, als er een e-mailadres is), **Gelezen** en **Verwijderen**.
-- **Meldingen**: gemelde vragen, met de redenen en toelichtingen (meldingen over dezelfde vraag samen). **Openen in Nakijken** laadt het hoofdstuk en opent die vraag meteen om aan te passen (gezocht op nummer, en anders op vraagtekst). Na het aanpassen: **Online zetten**, en dan **Afgehandeld**.
-- **Nakijken**: vragen **aanpassen** (vraag, juist antwoord, foute antwoorden, uitleg, en of de vraag enkel met keuzes te beantwoorden is) of schrappen, vak/jaar/hoofdstuk/titel aanpassen, eerst zelf uitproberen of als JSON downloaden. Let op: een vraag schrappen verschuift de nummers van de vragen erna, waardoor "al gekregen" en de foutenlijsten van leerlingen voor dat hoofdstuk een beetje door elkaar raken. Een foute vraag liever aanpassen dan schrappen.
+- **Nakijken** (verschijnt enkel als er iets na te kijken is): vragen **aanpassen** (vraag, juist antwoord, foute antwoorden, uitleg, en of de vraag enkel met keuzes te beantwoorden is) of schrappen, vak/jaar/hoofdstuk/titel aanpassen, eerst zelf uitproberen of als JSON downloaden. Let op: een vraag schrappen verschuift de nummers van de vragen erna, waardoor "al gekregen" en de foutenlijsten van leerlingen voor dat hoofdstuk een beetje door elkaar raken. Een foute vraag liever aanpassen dan schrappen.
 - **Online zetten**: de server commit `data/<id>.json` en werkt `data/catalog.json` bij in deze repo. GitHub Pages publiceert het na ongeveer een minuut. Het voorstel blijft bewaard (gemarkeerd als *online gezet*), zodat je later opnieuw vragen kan laten maken.
-- **Hoofdstukken**: bewerken, verwijderen, of een kant-en-klaar JSON-bestand laden.
-- **Gebruikers**: iedereen die ooit inlogde, met de rol (leerling of leerkracht) aan te passen, een tijdelijk wachtwoord in te stellen, of te verwijderen.
-- **Instellingen**: Claude API-sleutel, GitHub-token, repository, branch en de logins (client ID en secret per dienst; voor Smartschool ook het adres van de school). Geheimen staan enkel op de server en worden alleen gemaskeerd getoond. Bij elke login staat de redirect URI die je bij de registratie moet opgeven.
+- **Online hoofdstukken**: bewerken, verwijderen, of een kant-en-klaar JSON-bestand laden.
+
+*Feedback* (`#/beheer/feedback`)
+- **Meldingen over vragen**: gemelde vragen, met de redenen en toelichtingen (meldingen over dezelfde vraag samen). **Openen in Nakijken** laadt het hoofdstuk (tabblad Hoofdstukken) en opent die vraag meteen om aan te passen (gezocht op nummer, en anders op vraagtekst). Na het aanpassen: **Online zetten**, en dan **Afgehandeld**.
+- **Berichten**: wat bezoekers via **Contact** stuurden, nieuwe bovenaan en gemarkeerd. Per bericht: soort, naam, account, e-mailadres, de pagina waar het verstuurd werd, en de knoppen **Antwoorden** (opent je mailprogramma, als er een e-mailadres is), **Gelezen** en **Verwijderen**.
+
+*Gebruikers* (`#/beheer/gebruikers`)
+- Iedereen die ooit inlogde, met de rol (leerling of leerkracht) aan te passen, een tijdelijk wachtwoord in te stellen, of te verwijderen.
+
+*Instellingen* (`#/beheer/instellingen`, pas geladen als je het tabblad opent)
+- Claude API-sleutel, GitHub-token, repository, branch en de logins (client ID en secret per dienst; voor Smartschool ook het adres van de school). Geheimen staan enkel op de server en worden alleen gemaskeerd getoond. Bij elke login staat de redirect URI die je bij de registratie moet opgeven.
 
 ## Opbouw
 
@@ -93,7 +105,7 @@ js/account.js         inloggen en account maken, mijn account, klassen en opdrac
 js/voorstel.js        voorstelformulier
 js/uitleg.js          pagina "Hoe het werkt"
 js/contact.js         contactformulier
-js/beheer.js          beheer (login, voorstellen, meldingen, nakijken en vragen aanpassen, hoofdstukken, instellingen)
+js/beheer.js          beheer in tabbladen (te doen, hoofdstukken: voorstellen/nakijken/online, feedback: meldingen/berichten, gebruikers, instellingen)
 js/api.js             aanroepen naar de server
 js/config.js          adres van de server (API_URL)
 js/util.js            gedeeld door site en server (formaat, controle, opslaan)

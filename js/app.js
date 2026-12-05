@@ -124,7 +124,7 @@ async function route() {
       crumbs([["Alle hoofdstukken", "#/"], ["Beheer"]]);
       document.title = "Beheer · TEST...123";
       const mod = await import("./beheer.js");
-      await mod.renderAdmin($("viewAdmin"));
+      await mod.renderAdmin($("viewAdmin"), arg);
     } else if (page === "voorstel") {
       const root = page2("Hoofdstuk voorstellen", "Hoofdstuk voorstellen");
       const mod = await import("./voorstel.js");

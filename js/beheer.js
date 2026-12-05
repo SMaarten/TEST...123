@@ -37,7 +37,15 @@ function handle(e, statusId) {
 
 /* ---------- Login ---------- */
 
-export async function renderAdmin(el) {
+// Tabbladen, in de volgorde van het werk: wat moet er gebeuren, hoofdstukken (voorstel → nakijken → online),
+// feedback van bezoekers, gebruikers, instellingen. Het tabblad staat in de URL (#/beheer/<tab>).
+const TABS = [["todo", "Te doen"], ["hoofdstukken", "Hoofdstukken"], ["feedback", "Feedback"], ["gebruikers", "Gebruikers"], ["instellingen", "Instellingen"]];
+let tab = "todo";
+const tellers = {};   // aantallen voor de badges en het overzicht "Te doen", bijgewerkt door elke sectie
+
+const laden = t => `<h2>${t}</h2><p class="sub"><span class="spin"></span>Laden…</p>`;
+
+export async function renderAdmin(el, start) {
   root = el;
   if (!apiUrl()) {
     root.innerHTML = `<header class="top"><span class="eyebrow">Beheer</span><h1>Server nog niet ingesteld</h1></header>
@@ -46,23 +54,106 @@ export async function renderAdmin(el) {
   }
   if (!session()) return renderLogin();
   draft = lsGet(LS_DRAFT, null);
+  if (start && TABS.some(([k]) => k === start)) tab = start;
+  for (const k of Object.keys(tellers)) delete tellers[k];
+  settingsLoaded = false;
   root.innerHTML = `
     <header class="top">
-      <span class="eyebrow">Beheer</span>
-      <h1>Voorstellen en <mark>hoofdstukken</mark></h1>
-      <div class="row"><p class="sub" style="flex:1">Ingelogd als beheerder.</p><button class="btn small" type="button" id="logoutBtn">Uitloggen</button></div>
+      <span class="eyebrow">TEST...123</span>
+      <div class="row admhead"><h1>Beheer</h1><button class="btn small" type="button" id="logoutBtn">Uitloggen</button></div>
     </header>
-    <section class="panel form" id="proposals"><h2>Voorstellen</h2><p class="sub"><span class="spin"></span>Laden…</p></section>
-    <section class="panel form" id="messages"><h2>Berichten</h2><p class="sub"><span class="spin"></span>Laden…</p></section>
-    <section class="panel form" id="reports"><h2>Meldingen</h2><p class="sub"><span class="spin"></span>Laden…</p></section>
-    <section class="panel form" id="review" hidden></section>
-    <section class="panel form" id="existing"><h2>Hoofdstukken</h2><p class="sub"><span class="spin"></span>Laden…</p></section>
-    <section class="panel form" id="users"><h2>Gebruikers</h2><p class="sub"><span class="spin"></span>Laden…</p></section>
-    <details class="panel settings" id="settings"><summary>Instellingen</summary><div class="form" id="settingsBody"><p class="sub"><span class="spin"></span>Laden…</p></div></details>`;
+    <nav class="tabs admtabs" role="tablist" aria-label="Beheer">
+      ${TABS.map(([k, t]) => `<button type="button" role="tab" id="tab-${k}" aria-controls="pane-${k}" data-tab="${k}">${t}<span class="badge" id="badge-${k}" hidden></span></button>`).join("")}
+    </nav>
+    <div class="tabpane" id="pane-todo" role="tabpanel" aria-labelledby="tab-todo">
+      <section class="panel form" id="todo">${laden("Te doen")}</section>
+    </div>
+    <div class="tabpane" id="pane-hoofdstukken" role="tabpanel" aria-labelledby="tab-hoofdstukken">
+      <p class="hint flowhint"><b>1</b> Voorstel → <b>2</b> Vragen laten maken → <b>3</b> Nakijken → <b>4</b> Online zetten</p>
+      <section class="panel form" id="proposals">${laden("Voorstellen")}</section>
+      <section class="panel form" id="review" hidden></section>
+      <section class="panel form" id="existing">${laden("Online hoofdstukken")}</section>
+    </div>
+    <div class="tabpane" id="pane-feedback" role="tabpanel" aria-labelledby="tab-feedback">
+      <section class="panel form" id="reports">${laden("Meldingen over vragen")}</section>
+      <section class="panel form" id="messages">${laden("Berichten")}</section>
+    </div>
+    <div class="tabpane" id="pane-gebruikers" role="tabpanel" aria-labelledby="tab-gebruikers">
+      <section class="panel form" id="users">${laden("Gebruikers")}</section>
+    </div>
+    <div class="tabpane" id="pane-instellingen" role="tabpanel" aria-labelledby="tab-instellingen">
+      <section class="panel form" id="settings"><h2>Instellingen</h2><div class="form" id="settingsBody"><p class="sub"><span class="spin"></span>Laden…</p></div></section>
+    </div>`;
   $("logoutBtn").onclick = () => { logout(); renderAdmin(root); };
-  $("settings").ontoggle = () => { if ($("settings").open) renderSettings(); };
+  root.querySelector(".admtabs").onclick = e => { const b = e.target.closest("[data-tab]"); if (b) switchTab(b.dataset.tab); };
+  root.querySelector(".admtabs").onkeydown = e => {
+    // pijltjes links/rechts tussen de tabbladen
+    if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+    const i = TABS.findIndex(([k]) => k === tab);
+    const n = TABS[(i + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length][0];
+    switchTab(n);
+    $("tab-" + n).focus();
+  };
+  switchTab(tab);
   renderReview();
   await Promise.all([renderProposals(), renderMessages(), renderReports(), renderExisting(), renderUsers()]);
+}
+
+let settingsLoaded = false;
+function switchTab(k) {
+  tab = k;
+  for (const [t] of TABS) {
+    const on = t === k;
+    const b = $("tab-" + t);
+    b.setAttribute("aria-selected", on);
+    b.tabIndex = on ? 0 : -1;
+    $("pane-" + t).hidden = !on;
+  }
+  history.replaceState(null, "", "#/beheer/" + k);   // geen hashchange: de pagina wordt niet opnieuw geladen
+  if (k === "instellingen" && !settingsLoaded) { settingsLoaded = true; renderSettings(); }
+}
+
+// Naar een sectie gaan, ook als die in een ander tabblad staat.
+function goTo(id, block = "start") {
+  const pane = $(id)?.closest(".tabpane");
+  if (pane) switchTab(pane.id.slice(5));
+  $(id)?.scrollIntoView({ behavior: "smooth", block });
+}
+
+function setCount(k, n) {
+  tellers[k] = n;
+  const b = (id, v) => { const el = $("badge-" + id); if (el) { el.textContent = v; el.hidden = !v; } };
+  b("hoofdstukken", tellers.voorstellen || 0);
+  b("feedback", (tellers.meldingen || 0) + (tellers.berichten || 0));
+  renderTodo();
+}
+
+/* ---------- Te doen ---------- */
+
+function renderTodo() {
+  const box = $("todo");
+  if (!box) return;
+  const t = tellers;
+  const items = [
+    [t.klaar, "vragenbank klaar om na te kijken", "vragenbanken klaar om na te kijken", "proposals", "Bekijken"],
+    [draft ? 1 : 0, `hoofdstuk in Nakijken: ${draft ? esc([draft.vak, draft.nr ? "H" + draft.nr : "", draft.titel].filter(Boolean).join(" ")) : ""}`, "", "review", "Verder nakijken"],
+    [t.nieuw, "nieuw voorstel: vragen laten maken", "nieuwe voorstellen: vragen laten maken", "proposals", "Bekijken"],
+    [t.fout, "voorstel waarbij het maken van de vragen mislukte", "voorstellen waarbij het maken van de vragen mislukte", "proposals", "Bekijken"],
+    [t.meldingen, "gemelde vraag", "gemelde vragen", "reports", "Nakijken"],
+    [t.berichten, "nieuw bericht", "nieuwe berichten", "messages", "Lezen"]
+  ].filter(([n]) => n);
+  const bezig = t.loopt ? `<p class="hint"><span class="spin"></span>Voor ${t.loopt} voorstel${t.loopt === 1 ? "" : "len"} worden nu vragen gemaakt. Je mag dit tabblad sluiten.</p>` : "";
+  const stats = [
+    t.hoofdstukken !== undefined ? `${t.hoofdstukken} hoofdstukken online` : "",
+    t.gebruikers !== undefined ? `${t.gebruikers} accounts, waarvan ${t.leerkrachten} leerkracht${t.leerkrachten === 1 ? "" : "en"}` : ""
+  ].filter(Boolean).join(" · ");
+  box.innerHTML = `<h2>Te doen</h2>
+    ${items.length ? `<ul class="todo">${items.map(([n, een, meer, id, knop]) => `<li><span class="n">${n}</span><span>${n === 1 || !meer ? een : meer}</span>
+      <button type="button" class="btn small" data-goto="${id}">${knop}</button></li>`).join("")}</ul>`
+      : `<p class="sub">Alles is afgehandeld.</p>`}
+    ${bezig}
+    ${stats ? `<p class="hint">${stats}</p>` : ""}`;
+  box.onclick = e => { const g = e.target.closest("[data-goto]"); if (g) goTo(g.dataset.goto); };
 }
 
 function renderLogin() {
@@ -96,22 +187,43 @@ function renderLogin() {
 
 /* ---------- Voorstellen ---------- */
 
+// Toestand van een voorstel, voor de knoppen en de statusregel:
+//  loopt | fout | nakijken (staat nu in Nakijken) | klaar (nieuwe vragen wachten) | online (niets meer te doen) | nieuw
+function proposalState(v, cat) {
+  if (loopt(v)) return "loopt";
+  if (v.taak?.fout) return "fout";
+  if (draft?.voorstel === v.id) return "nakijken";
+  const cid = v.hoofdstuk || chapterId(v.vak, v.graad, v.nr);
+  const live = !!v.online || cat.some(h => h.id === cid && !h.lokaal);
+  // vragen die gemaakt werden na het online zetten, zijn nieuw en moeten nog nagekeken worden
+  if (v.taak?.klaar && !(live && (!v.online || v.taak.klaar <= v.online))) return "klaar";
+  return live ? "online" : "nieuw";
+}
+
 async function renderProposals() {
   const box = $("proposals");
-  let list;
-  try { list = await api("/admin/voorstellen", { admin: true }); }
+  let list, cat;
+  try { [list, cat] = await Promise.all([api("/admin/voorstellen", { admin: true }), loadCatalog().catch(() => [])]); }
   catch (e) { if (e.status === 401) return renderAdmin(root); box.innerHTML = `<h2>Voorstellen</h2><p class="status err">${esc(e.message)}</p>`; return; }
-  const open = list.filter(v => !v.online).length;
+  const st = new Map(list.map(v => [v.id, proposalState(v, cat)]));
+  const open = list.filter(v => st.get(v.id) !== "online").length;
+  for (const k of ["klaar", "nieuw", "loopt", "fout"]) tellers[k] = [...st.values()].filter(x => x === k).length;
+  setCount("voorstellen", open);
   box.innerHTML = `<h2>Voorstellen <span class="muted" style="font-weight:400;font-size:15px">· ${open} te behandelen</span></h2>
     ${list.length ? "" : `<p class="hint">Nog geen voorstellen. Bezoekers sturen ze in via "+ Hoofdstuk toevoegen" op de startpagina.</p>`}
-    ${list.map(v => `
-      <div class="vs" data-id="${esc(v.id)}">
+    ${list.map(v => {
+      const s = st.get(v.id);
+      const main = s === "klaar" ? `<button class="btn small primary" type="button" data-res="${esc(v.id)}">Resultaat nakijken</button>`
+        : s === "nakijken" ? `<button class="btn small primary" type="button" data-goto="review">Naar Nakijken</button>`
+        : s === "online" && v.taak?.klaar ? `<button class="btn small" type="button" data-res="${esc(v.id)}">Opnieuw nakijken</button>` : "";
+      return `
+      <div class="vs${s === "online" ? " klaar" : ""}" data-id="${esc(v.id)}">
         <div class="top">
           <p><b>${esc(v.vak)}</b> · ${esc([v.graad, "hoofdstuk " + v.nr].filter(Boolean).join(" · "))}${v.titel ? " · " + esc(v.titel) : ""}
-            ${v.online ? `<span class="tag">online gezet</span>` : ""}</p>
+            ${s === "online" ? `<span class="tag">online gezet</span>` : ""}</p>
           <span class="row">
-            ${v.taak?.klaar ? `<button class="btn small primary" type="button" data-res="${esc(v.id)}">Resultaat nakijken</button>` : ""}
-            <button class="btn small${v.taak?.klaar ? "" : " primary"}" type="button" data-gen="${esc(v.id)}" ${loopt(v) ? "disabled" : ""}>${v.online || v.taak?.klaar ? "Opnieuw vragen maken" : "Vragen laten maken"}</button>
+            ${main}
+            <button class="btn small${s === "nieuw" || s === "fout" ? " primary" : ""}" type="button" data-gen="${esc(v.id)}" ${s === "loopt" ? "disabled" : ""}>${v.online || v.taak?.klaar ? "Opnieuw vragen maken" : "Vragen laten maken"}</button>
             <button class="btn small danger" type="button" data-delv="${esc(v.id)}">Verwijderen</button>
           </span>
         </div>
@@ -119,17 +231,22 @@ async function renderProposals() {
         <p class="muted">${v.bestanden.map(f => `${esc(f.naam)} (${kb(f.grootte)})`).join(" · ")}</p>
         ${v.opmerking ? `<p>“${esc(v.opmerking)}”</p>` : ""}
         <p class="status" id="g-${esc(v.id)}" role="status" aria-live="polite"></p>
-      </div>`).join("")}`;
+      </div>`;
+    }).join("")}`;
   box.onclick = e => {
     const g = e.target.dataset.gen, d = e.target.dataset.delv, r = e.target.dataset.res;
     if (g) generate(list.find(v => v.id === g), e.target);
     if (r) loadResult(list.find(v => v.id === r), e.target);
     if (d) deleteProposal(d, e.target);
+    if (e.target.dataset.goto) goTo("review");
   };
   for (const v of list) {
-    if (loopt(v)) showRunning(v);
-    else if (v.taak?.fout) status("g-" + v.id, `Het maken van de vragen (gestart ${tijdstip(v.taak.gestart)}) is mislukt: ${esc(v.taak.fout)}`, "err");
-    else if (v.taak?.klaar) status("g-" + v.id, `De vragen zijn klaar sinds ${tijdstip(v.taak.klaar)}. Klik op <b>Resultaat nakijken</b>.`, "ok");
+    const s = st.get(v.id);
+    if (s === "loopt") showRunning(v);
+    else if (s === "fout") status("g-" + v.id, `Het maken van de vragen (gestart ${tijdstip(v.taak.gestart)}) is mislukt: ${esc(v.taak.fout)}`, "err");
+    else if (s === "nakijken") status("g-" + v.id, "Deze vragen staan hieronder in <b>Nakijken</b>. Klik daar op <b>Online zetten</b> als alles klopt.");
+    else if (s === "klaar") status("g-" + v.id, `${v.online ? "Er zijn nieuwe vragen gemaakt na het online zetten" : "De vragen zijn klaar"} (${tijdstip(v.taak.klaar)}). Klik op <b>Resultaat nakijken</b>.`, "ok");
+    else if (s === "online") status("g-" + v.id, v.online ? "Afgerond: dit hoofdstuk staat online." : "Er staat al een hoofdstuk met dit vak, jaar en nummer online.", "ok");
   }
   schedulePoll(list);
 }
@@ -206,7 +323,8 @@ async function loadResult(v, btn) {
     const cost = ((u.input_tokens || 0) * 4 + (u.output_tokens || 0) * 20) / 1e6 / (done.batch ? 2 : 1);
     status(sid, `Klaar: ${draft.vragen.length} vragen in ${draft.onderdelen.length} onderdelen. <span class="muted">Kostprijs ongeveer $${cost.toFixed(2)}.</span> Kijk ze hieronder na.`, "ok");
     renderReview();
-    $("review").scrollIntoView({ behavior: "smooth", block: "start" });
+    renderProposals();   // knop wordt "Naar Nakijken"
+    goTo("review");
   } catch (e) {
     console.error(e);
     handle(e, sid);
@@ -242,6 +360,7 @@ function toChapter(out, v) {
 
 function renderReview() {
   const box = $("review");
+  renderTodo();
   if (!draft) { box.hidden = true; box.innerHTML = ""; return; }
   const per = draft.onderdelen.map((_, s) => draft.vragen.filter(q => q.o === s).length);
   const tests = Math.floor(draft.vragen.length / 20);
@@ -307,7 +426,7 @@ function renderReview() {
     if (t.id === "dlBtn") download();
     if (t.id === "tryBtn") tryLocal();
     if (t.id === "pubBtn") publish(t);
-    if (t.id === "discardBtn" && confirm("Deze vragenbank weggooien?")) { draft = null; lsDel(LS_DRAFT); renderReview(); }
+    if (t.id === "discardBtn" && confirm("Deze vragenbank weggooien?")) { draft = null; lsDel(LS_DRAFT); renderReview(); renderProposals(); }
   };
 }
 
@@ -386,7 +505,7 @@ async function publish(btn, overschrijven = false) {
     lsDel(LS_DRAFT);
     await renderAdmin(root);
     status("eStatus", `Online gezet. Over ongeveer een minuut staat het voor iedereen op de site. <a href="#/toets/${encodeURIComponent(id)}">Toets openen</a>`, "ok");
-    $("existing").scrollIntoView({ behavior: "smooth", block: "start" });
+    goTo("existing");
   } catch (e) {
     btn.disabled = false;
     if (e.status === 409 && !overschrijven) {
@@ -402,7 +521,8 @@ async function publish(btn, overschrijven = false) {
 async function renderExisting() {
   const box = $("existing");
   const cat = await loadCatalog(true).catch(() => []);
-  box.innerHTML = `<h2>Hoofdstukken</h2>
+  setCount("hoofdstukken", cat.filter(h => !h.lokaal).length);
+  box.innerHTML = `<h2>Online hoofdstukken</h2>
     ${cat.length ? `<ul class="admlist">${cat.map(h => `<li><span><b>${esc(h.vak)}</b> · ${esc([h.graad, h.nr ? "H" + h.nr : ""].filter(Boolean).join(" "))} ${esc(h.titel)} <span class="muted">(${h.vragen} vragen${h.lokaal ? ", " + esc(h.lokaal) : ""})</span></span>
       <span class="row"><a class="btn small" href="#/toets/${encodeURIComponent(h.id)}">Openen</a><button class="btn small" type="button" data-edit="${esc(h.id)}">Bewerken</button><button class="btn small danger" type="button" data-del="${esc(h.id)}">Verwijderen</button></span></li>`).join("")}</ul>` : `<p class="hint">Nog geen hoofdstukken.</p>`}
     <p class="hint">Een kant-en-klare vragenbank? <button type="button" class="linkbtn" id="jsonBtn">Laad een JSON-bestand</button></p>
@@ -423,7 +543,7 @@ function replaceDraft(c, msg) {
   lsSet(LS_DRAFT, draft);
   renderReview();
   if (msg) status("pStatus", msg, "ok");
-  $("review").scrollIntoView({ behavior: "smooth", block: "start" });
+  goTo("review");
   return true;
 }
 
@@ -461,10 +581,10 @@ async function editChapter(id, vraag) {
 // Een gemelde vraag in Nakijken tonen en meteen openen om aan te passen (zoeken op nummer, anders op tekst).
 function showQuestion({ idx, tekst }) {
   let i = draft.vragen[idx]?.v === tekst ? idx : draft.vragen.findIndex(q => q.v === tekst);
-  if (i < 0) { status("pStatus", "De gemelde vraag staat niet (meer) in dit hoofdstuk. Misschien werd ze al aangepast of geschrapt.", "err"); $("review").scrollIntoView({ behavior: "smooth" }); return; }
+  if (i < 0) { status("pStatus", "De gemelde vraag staat niet (meer) in dit hoofdstuk. Misschien werd ze al aangepast of geschrapt.", "err"); goTo("review"); return; }
   focusQ = editQ = i;
   renderReview();
-  $("pq" + i)?.scrollIntoView({ behavior: "smooth", block: "center" });
+  goTo("pq" + i, "center");
 }
 
 /* ---------- Berichten (contactformulier) ---------- */
@@ -477,6 +597,7 @@ async function renderMessages() {
   try { list = await api("/admin/berichten", { admin: true }); }
   catch (e) { if (e.status === 401) return renderAdmin(root); box.innerHTML = `<h2>Berichten</h2><p class="status err">${esc(e.message)}</p>`; return; }
   const nieuw = list.filter(m => !m.gelezen).length;
+  setCount("berichten", nieuw);
   box.innerHTML = `<h2>Berichten <span class="muted" style="font-weight:400;font-size:15px">· ${nieuw} nieuw</span></h2>
     ${list.length ? "" : `<p class="hint">Nog geen berichten. Bezoekers sturen ze via <b>Contact</b> bovenaan elke pagina.</p>`}
     ${list.map(m => {
@@ -521,7 +642,8 @@ async function renderReports() {
   }
   const naam = id => { const h = cat.find(c => c.id === id); return h ? `${h.vak} · ${[h.graad, h.nr ? "H" + h.nr : ""].filter(Boolean).join(" ")} ${h.titel}` : id; };
   const gs = [...groups.values()];
-  box.innerHTML = `<h2>Meldingen <span class="muted" style="font-weight:400;font-size:15px">· ${gs.length} ${gs.length === 1 ? "vraag" : "vragen"}</span></h2>
+  setCount("meldingen", gs.length);
+  box.innerHTML = `<h2>Meldingen over vragen <span class="muted" style="font-weight:400;font-size:15px">· ${gs.length} ${gs.length === 1 ? "vraag" : "vragen"}</span></h2>
     ${gs.length ? "" : `<p class="hint">Geen meldingen. Leerlingen kunnen na de verbetering bij elke vraag melden dat ze niet klopt.</p>`}
     ${gs.map((g, n) => `<div class="vs">
       <div class="top"><p><b>${esc(naam(g[0].hoofdstuk))}</b> · vraag ${g[0].idx + 1}${g.length > 1 ? ` <span class="tag">${g.length}× gemeld</span>` : ""}</p>
@@ -572,6 +694,8 @@ async function renderUsers() {
   try { list = await api("/admin/gebruikers", { admin: true }); }
   catch (e) { if (e.status === 401) return renderAdmin(root); box.innerHTML = `<h2>Gebruikers</h2><p class="status err">${esc(e.message)}</p>`; return; }
   const lk = list.filter(u => u.rol === "leerkracht").length;
+  tellers.leerkrachten = lk;
+  setCount("gebruikers", list.length);
   box.innerHTML = `<h2>Gebruikers <span class="muted" style="font-weight:400;font-size:15px">· ${list.length} account${list.length === 1 ? "" : "s"}, ${lk} leerkracht${lk === 1 ? "" : "en"}</span></h2>
     <p class="hint">Iedereen die inlogt, is eerst leerling. Geef leerkrachten hier de rol leerkracht; dan kunnen ze klassen maken en de scores van hun klassen zien.</p>
     ${list.length > 8 ? `<input id="uZoek" placeholder="Zoeken op naam of e-mail" style="max-width:320px">` : ""}

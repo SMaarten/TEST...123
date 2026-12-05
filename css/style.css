@@ -338,3 +338,21 @@ fieldset.soorten label { display: flex; gap: 6px; align-items: center; }
   .flow li:not(:last-child)::after { content: "↓"; right: auto; left: 26px; top: auto; bottom: -15px; transform: none; }
 }
 @media (max-width: 420px) { .account .acc.uitleg, .account .acc.contact { padding: 3px 8px; } }
+.vs.klaar { opacity: .75; }
+.vs.klaar:hover, .vs.klaar:focus-within { opacity: 1; }
+
+/* beheer: tabbladen, badges, overzicht "Te doen" */
+.admhead { justify-content: space-between; align-items: center; }
+.admtabs { margin: 4px 0 14px; overflow-x: auto; scrollbar-width: none; }
+.admtabs button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer; font: inherit; font-weight: 700; }
+.admtabs button:hover { color: var(--ink); }
+.admtabs .badge { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: var(--accent-ink); font-size: 12px; display: inline-grid; place-items: center; }
+.tabpane { display: flex; flex-direction: column; gap: 14px; }
+.tabpane[hidden] { display: none; }
+.flowhint { margin: 0; }
+.flowhint b { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--grid); font-size: 12px; }
+ul.todo { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+ul.todo li { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+ul.todo li > span:nth-child(2) { flex: 1; }
+ul.todo .n { min-width: 32px; height: 32px; border-radius: 16px; background: var(--accent); color: var(--accent-ink); font-weight: 800; display: grid; place-items: center; padding: 0 8px; }
+.pq .top > .row { flex-wrap: nowrap; flex: none; }
