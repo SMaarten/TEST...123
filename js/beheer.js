@@ -688,39 +688,147 @@ async function removeChapter(id, btn) {
 
 const NAMEN = { lokaal: "eigen account", google: "Google", microsoft: "Microsoft", smartschool: "Smartschool" };
 
-async function renderUsers() {
+// Leesbaar tijdelijk wachtwoord, zonder tekens die je verwart bij het overtypen (0/O, 1/l/I).
+function makePassword() {
+  const abc = "abcdefghjkmnpqrstuvwxyz23456789";
+  const b = crypto.getRandomValues(new Uint8Array(12));
+  const s = [...b].map(x => abc[x % abc.length]).join("");
+  return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8)}`;
+}
+
+const klasLabel = k => `${k.naam} (${k.leerkrachtNaam || "leerkracht"})`;
+// Klassen aanvinken, gegroepeerd per leerkracht.
+function classPicker(klassen, gekozen, name) {
+  if (!klassen.length) return `<p class="hint">Er zijn nog geen klassen. Maak er een onder <b>Klassen</b> hieronder.</p>`;
+  const per = new Map();
+  for (const k of klassen) { if (!per.has(k.leerkrachtNaam)) per.set(k.leerkrachtNaam, []); per.get(k.leerkrachtNaam).push(k); }
+  return [...per].map(([lk, list]) => `<fieldset class="vakpick"><legend>${esc(lk || "leerkracht")}</legend><div class="picks">${list.map(k =>
+    `<label class="pick"><input type="checkbox" name="${name}" value="${esc(k.id)}"${gekozen.includes(k.id) ? " checked" : ""}><span><b>${esc(k.naam)}</b><small>${k.leden} leerling${k.leden === 1 ? "" : "en"} · code ${esc(k.code)}</small></span></label>`).join("")}</div></fieldset>`).join("");
+}
+const checked = (box, name) => [...box.querySelectorAll(`input[name="${name}"]:checked`)].map(i => i.value);
+
+let editUser = null;   // id van de gebruiker die nu bewerkt wordt
+
+// created: net aangemaakt account, om de inloggegevens te tonen
+async function renderUsers(created) {
   const box = $("users");
-  let list;
-  try { list = await api("/admin/gebruikers", { admin: true }); }
+  let list, klassen;
+  try { [list, klassen] = await Promise.all([api("/admin/gebruikers", { admin: true }), api("/admin/klassen", { admin: true })]); }
   catch (e) { if (e.status === 401) return renderAdmin(root); box.innerHTML = `<h2>Gebruikers</h2><p class="status err">${esc(e.message)}</p>`; return; }
-  const lk = list.filter(u => u.rol === "leerkracht").length;
-  tellers.leerkrachten = lk;
+  const lk = list.filter(u => u.rol === "leerkracht");
+  tellers.leerkrachten = lk.length;
   setCount("gebruikers", list.length);
-  box.innerHTML = `<h2>Gebruikers <span class="muted" style="font-weight:400;font-size:15px">· ${list.length} account${list.length === 1 ? "" : "s"}, ${lk} leerkracht${lk === 1 ? "" : "en"}</span></h2>
-    <p class="hint">Iedereen die inlogt, is eerst leerling. Geef leerkrachten hier de rol leerkracht; dan kunnen ze klassen maken en de scores van hun klassen zien.</p>
-    ${list.length > 8 ? `<input id="uZoek" placeholder="Zoeken op naam of e-mail" style="max-width:320px">` : ""}
-    ${list.length ? `<ul class="admlist" id="uList">${list.map(u => `<li data-zoek="${esc((u.naam + " " + u.email + " " + (u.gebruikersnaam || "")).toLowerCase())}">
-      <span><b>${esc(u.naam || "(geen naam)")}</b> <span class="muted">· ${u.gebruikersnaam ? "@" + esc(u.gebruikersnaam) + " · " : ""}${esc(u.email || NAMEN[u.provider] || u.provider)}${u.email ? " · " + esc(NAMEN[u.provider] || u.provider) : ""} · ${u.toetsen} toets${u.toetsen === 1 ? "" : "en"} · laatst ${datum(u.laatst)}</span></span>
+  const kById = new Map(klassen.map(k => [k.id, k]));
+  const zoekVorig = $("uZoek")?.value || "";
+  box.innerHTML = `<h2>Gebruikers <span class="muted" style="font-weight:400;font-size:15px">· ${list.length} account${list.length === 1 ? "" : "s"}, ${lk.length} leerkracht${lk.length === 1 ? "" : "en"}</span></h2>
+    <p class="hint">Iedereen die zelf een account maakt, is eerst leerling. Geef leerkrachten de rol leerkracht; dan kunnen ze klassen maken en de scores van hun klassen zien. Met <b>Bewerken</b> pas je naam, rol en klassen aan: een leerling in een klas zetten koppelt hem aan de leerkracht van die klas.</p>
+    ${created ? `<div class="vs nieuw created">
+      <p><b>Account gemaakt.</b> Geef deze gegevens door aan ${esc(created.naam)}:</p>
+      <p class="cred">Gebruikersnaam: <code>${esc(created.gebruikersnaam)}</code><br>Wachtwoord: <code>${esc(created.wachtwoord)}</code><br>Inloggen op: <code>${esc(location.origin + location.pathname)}#/login</code></p>
+      <p class="muted">Het wachtwoord wordt nergens bewaard en is hierna niet meer te zien. Vraag om het na de eerste keer inloggen te wijzigen bij <b>Mijn account</b>.</p>
+      <div class="row"><button class="btn small primary" type="button" id="copyCred">Kopiëren</button></div>
+    </div>` : ""}
+    <details class="opdr new"${list.length && !created ? "" : " open"}>
+      <summary><b>+ Account maken</b></summary>
+      <form class="form" id="newUser" autocomplete="off">
+        <div class="fields">
+          <label class="field"><span>Gebruikersnaam</span><input id="nuNaam" required minlength="3" maxlength="30" placeholder="bv. jan.peeters" autocapitalize="off" spellcheck="false"></label>
+          <label class="field"><span>Naam (zichtbaar voor de leerkracht)</span><input id="nuVolledig" maxlength="100" placeholder="bv. Jan Peeters"></label>
+        </div>
+        <div class="fields">
+          <label class="field"><span>Rol</span><select id="nuRol"><option value="leerling">leerling</option><option value="leerkracht">leerkracht</option></select></label>
+          <label class="field"><span>Tijdelijk wachtwoord (min. 8 tekens)</span><span class="row nowrap"><input id="nuPw" required minlength="8" maxlength="200" value="${makePassword()}" spellcheck="false" style="flex:1"><button class="btn small" type="button" id="nuGen">Nieuw</button></span></label>
+        </div>
+        <p class="hint">Gebruikersnaam: 3 tot 30 tekens, letters, cijfers, punt, liggend streepje of koppelteken (hoofdletters maken niet uit).</p>
+        <div class="nuKlassen"><p><b>Klassen</b> <span class="muted">(mag leeg)</span></p>${classPicker(klassen, [], "nuK")}</div>
+        <div class="row"><button class="btn primary" type="submit">Account maken</button></div>
+      </form>
+    </details>
+    ${list.length > 8 ? `<input id="uZoek" placeholder="Zoeken op naam, gebruikersnaam, e-mail of klas" style="max-width:360px" value="${esc(zoekVorig)}">` : ""}
+    ${list.length ? `<ul class="admlist" id="uList">${list.map(u => {
+      const ks = u.klassen.map(id => kById.get(id)).filter(Boolean);
+      const eigen = klassen.filter(k => k.leerkracht === u.id);
+      return `<li data-zoek="${esc((u.naam + " " + u.email + " " + (u.gebruikersnaam || "") + " " + ks.map(k => k.naam + " " + k.leerkrachtNaam).join(" ")).toLowerCase())}">
+      <span><b>${esc(u.naam || "(geen naam)")}</b>${u.rol === "leerkracht" ? ` <span class="tag">leerkracht</span>` : ""} <span class="muted">· ${u.gebruikersnaam ? "@" + esc(u.gebruikersnaam) + " · " : ""}${esc(u.email || NAMEN[u.provider] || u.provider)}${u.email ? " · " + esc(NAMEN[u.provider] || u.provider) : ""} · ${u.toetsen} toets${u.toetsen === 1 ? "" : "en"} · laatst ${datum(u.laatst)}</span>
+        ${ks.length ? `<br><span class="muted">Klas: ${ks.map(k => esc(klasLabel(k))).join(", ")}</span>` : ""}
+        ${eigen.length ? `<br><span class="muted">Geeft les aan: ${eigen.map(k => esc(k.naam)).join(", ")}</span>` : ""}</span>
       <span class="row">
-        <select data-rol="${esc(u.id)}" aria-label="Rol van ${esc(u.naam)}"><option value="leerling" ${u.rol === "leerling" ? "selected" : ""}>leerling</option><option value="leerkracht" ${u.rol === "leerkracht" ? "selected" : ""}>leerkracht</option></select>
+        <button class="btn small" type="button" data-editu="${esc(u.id)}">Bewerken</button>
         ${u.provider === "lokaal" ? `<button class="btn small" type="button" data-pw="${esc(u.id)}" data-naam="${esc(u.gebruikersnaam)}">Nieuw wachtwoord</button>` : ""}
         <button class="btn small danger" type="button" data-delu="${esc(u.id)}">Verwijderen</button>
-      </span></li>`).join("")}</ul>` : `<p class="hint">Nog niemand ingelogd.</p>`}
-    <p class="status" id="uStatus" role="status"></p>`;
+      </span>
+      ${editUser === u.id ? `<form class="form useredit" data-uid="${esc(u.id)}">
+        <div class="fields">
+          <label class="field"><span>Naam</span><input name="naam" maxlength="100" value="${esc(u.naam)}"></label>
+          <label class="field"><span>Rol</span><select name="rol"><option value="leerling"${u.rol === "leerling" ? " selected" : ""}>leerling</option><option value="leerkracht"${u.rol === "leerkracht" ? " selected" : ""}>leerkracht</option></select></label>
+        </div>
+        <div><p><b>Klassen</b> <span class="muted">· de leerkracht ziet de toetsen van na het lid worden</span></p>${classPicker(klassen, u.klassen, "uk")}</div>
+        <div class="row"><button class="btn small primary" type="submit">Bewaren</button><button class="btn small" type="button" data-canceledit>Annuleren</button></div>
+      </form>` : ""}</li>`;
+    }).join("")}</ul>` : `<p class="hint">Nog geen accounts.</p>`}
+    <p class="status" id="uStatus" role="status"></p>
+    <h2 class="sub2">Klassen <span class="muted" style="font-weight:400;font-size:15px">· ${klassen.length}</span></h2>
+    ${klassen.length ? `<ul class="admlist">${klassen.map(k => `<li><span><b>${esc(k.naam)}</b> <span class="muted">· ${esc(k.leerkrachtNaam)} · code <code>${esc(k.code)}</code> · ${k.leden} leerling${k.leden === 1 ? "" : "en"}</span></span></li>`).join("")}</ul>` : `<p class="hint">Nog geen klassen. Leerkrachten maken ze zelf via <b>Mijn klassen</b>, of je maakt er hier een voor hen.</p>`}
+    <form class="row" id="newClass">
+      <input id="ncNaam" maxlength="60" placeholder="Naam van de klas, bv. 1A wiskunde" required style="flex:1 1 200px">
+      <select id="ncLk" required aria-label="Leerkracht">${lk.length ? `<option value="">Kies de leerkracht…</option>${lk.map(u => `<option value="${esc(u.id)}">${esc(u.naam || u.gebruikersnaam || u.email)}</option>`).join("")}` : `<option value="">Nog geen leerkrachten</option>`}</select>
+      <button class="btn" type="submit"${lk.length ? "" : " disabled"}>Klas maken</button>
+    </form>
+    <p class="status" id="kStatus" role="status"></p>`;
+
+  $("nuGen").onclick = () => { $("nuPw").value = makePassword(); };
+  $("newUser").onsubmit = async e => {
+    e.preventDefault();
+    const btn = e.submitter || $("newUser").querySelector("[type=submit]");
+    const body = { gebruikersnaam: $("nuNaam").value.trim(), naam: $("nuVolledig").value.trim(), rol: $("nuRol").value, wachtwoord: $("nuPw").value, klassen: checked($("newUser"), "nuK") };
+    btn.disabled = true;
+    try {
+      const r = await api("/admin/gebruikers", { method: "POST", admin: true, body });
+      editUser = null;
+      await renderUsers({ ...r, wachtwoord: body.wachtwoord });
+      $("users").scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (err) { btn.disabled = false; handle(err, "uStatus"); }
+  };
+  const cp = $("copyCred");
+  if (cp) cp.onclick = async () => {
+    const t = `Je account voor TEST...123\nGebruikersnaam: ${created.gebruikersnaam}\nWachtwoord: ${created.wachtwoord}\nInloggen op: ${location.origin + location.pathname}#/login\nWijzig je wachtwoord na de eerste keer inloggen bij Mijn account.`;
+    try { await navigator.clipboard.writeText(t); cp.textContent = "Gekopieerd"; } catch { cp.textContent = "Kopiëren lukt niet, selecteer de tekst hierboven"; }
+  };
+  $("newClass").onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const k = await api("/admin/klassen", { method: "POST", admin: true, body: { naam: $("ncNaam").value.trim(), leerkracht: $("ncLk").value } });
+      await renderUsers();
+      status("kStatus", `Klas ${esc(k.naam)} gemaakt, klascode <code>${esc(k.code)}</code>. Zet leerlingen erin met <b>Bewerken</b>, of geef hen de klascode.`, "ok");
+    } catch (err) { handle(err, "kStatus"); }
+  };
   const zoek = $("uZoek");
-  if (zoek) zoek.oninput = () => { const q = zoek.value.trim().toLowerCase(); box.querySelectorAll("#uList li").forEach(li => { li.hidden = q && !li.dataset.zoek.includes(q); }); };
-  box.onchange = async e => {
-    const id = e.target.dataset.rol;
-    if (!id) return;
-    try { await api(`/admin/gebruikers/${id}`, { method: "PUT", admin: true, body: { rol: e.target.value } }); status("uStatus", "Rol aangepast. De gebruiker ziet de wijziging na opnieuw laden.", "ok"); }
-    catch (err) { handle(err, "uStatus"); }
+  const filter = () => { const q = zoek.value.trim().toLowerCase(); box.querySelectorAll("#uList li").forEach(li => { li.hidden = q && !li.dataset.zoek.includes(q); }); };
+  if (zoek) { zoek.oninput = filter; if (zoek.value) filter(); }
+  box.onsubmit = async e => {
+    const f = e.target.closest(".useredit");
+    if (!f) return;
+    e.preventDefault();
+    const id = f.dataset.uid;
+    const btn = f.querySelector("[type=submit]");
+    btn.disabled = true;
+    try {
+      await api(`/admin/gebruikers/${id}`, { method: "PUT", admin: true, body: { naam: f.elements.naam.value.trim(), rol: f.elements.rol.value } });
+      await api(`/admin/gebruikers/${id}/klassen`, { method: "PUT", admin: true, body: { klassen: checked(f, "uk") } });
+      editUser = null;
+      await renderUsers();
+      status("uStatus", "Bewaard. De gebruiker ziet een nieuwe rol na opnieuw laden.", "ok");
+    } catch (err) { btn.disabled = false; handle(err, "uStatus"); }
   };
   box.onclick = async e => {
+    const eu = e.target.dataset.editu;
+    if (eu) { editUser = editUser === eu ? null : eu; await renderUsers(); box.querySelector(".useredit input")?.focus(); return; }
+    if (e.target.dataset.canceledit !== undefined) { editUser = null; await renderUsers(); return; }
     const pid = e.target.dataset.pw;
     if (pid) {
-      const pw = prompt(`Nieuw tijdelijk wachtwoord voor @${e.target.dataset.naam} (minstens 8 tekens). Geef het door aan de leerling; die kan het daarna zelf wijzigen bij Mijn account.`);
+      const pw = prompt(`Nieuw tijdelijk wachtwoord voor @${e.target.dataset.naam} (minstens 8 tekens). Geef het door aan de leerling; die kan het daarna zelf wijzigen bij Mijn account.`, makePassword());
       if (!pw) return;
-      try { await api(`/admin/gebruikers/${pid}/wachtwoord`, { method: "PUT", admin: true, body: { wachtwoord: pw } }); status("uStatus", `Nieuw wachtwoord ingesteld voor @${esc(e.target.dataset.naam)}.`, "ok"); }
+      try { await api(`/admin/gebruikers/${pid}/wachtwoord`, { method: "PUT", admin: true, body: { wachtwoord: pw } }); status("uStatus", `Nieuw wachtwoord ingesteld voor @${esc(e.target.dataset.naam)}: <code>${esc(pw)}</code>`, "ok"); }
       catch (err) { handle(err, "uStatus"); }
       return;
     }

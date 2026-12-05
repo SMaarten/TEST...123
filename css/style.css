@@ -356,3 +356,9 @@ ul.todo li { display: flex; align-items: center; gap: 12px; border: 1px solid va
 ul.todo li > span:nth-child(2) { flex: 1; }
 ul.todo .n { min-width: 32px; height: 32px; border-radius: 16px; background: var(--accent); color: var(--accent-ink); font-weight: 800; display: grid; place-items: center; padding: 0 8px; }
 .pq .top > .row { flex-wrap: nowrap; flex: none; }
+.created .cred { line-height: 1.8; }
+.created code { font-size: 15px; user-select: all; }
+.row.nowrap { flex-wrap: nowrap; }
+.useredit { flex-basis: 100%; border-top: 1px dashed var(--line); padding-top: 10px; margin-top: 4px; }
+.useredit p, .nuKlassen p { margin: 0 0 6px; }
+#users .sub2 { font-size: 20px; margin: 18px 0 0; }

@@ -90,7 +90,11 @@ Oefentoetsen per vak en hoofdstuk voor het secundair onderwijs. Het doel: leerli
 - **Berichten**: wat bezoekers via **Contact** stuurden, nieuwe bovenaan en gemarkeerd. Per bericht: soort, naam, account, e-mailadres, de pagina waar het verstuurd werd, en de knoppen **Antwoorden** (opent je mailprogramma, als er een e-mailadres is), **Gelezen** en **Verwijderen**.
 
 *Gebruikers* (`#/beheer/gebruikers`)
-- Iedereen die ooit inlogde, met de rol (leerling of leerkracht) aan te passen, een tijdelijk wachtwoord in te stellen, of te verwijderen.
+- **+ Account maken**: de beheerder maakt zelf een account (gebruikersnaam en wachtwoord) voor een leerling of leerkracht, bv. voor wie geen e-mail heeft of voor een hele klas. Kies gebruikersnaam, naam, rol en eventueel meteen een of meer klassen. Het tijdelijke wachtwoord wordt voorgesteld (leesbaar, zonder tekens die je verwart, bv. `4dvt-e5kk-xs4c`; **Nieuw** maakt een ander) en mag je zelf aanpassen. Daarna toont Beheer de inloggegevens één keer, met een knop **Kopiëren** (tekst om door te geven). Het wachtwoord wordt nergens leesbaar bewaard; de gebruiker wijzigt het best bij **Mijn account**. Dezelfde controles als bij zelf registreren: geldige en vrije gebruikersnaam, minstens 8 tekens, de gebruikersnaam niet in het wachtwoord.
+- **Lijst**: iedereen met een account, met per gebruiker de klassen waarin hij zit (met de leerkracht) en, bij leerkrachten, de klassen waaraan ze lesgeven. Zoeken kan ook op klas of leerkracht.
+- **Bewerken** per gebruiker: naam, rol (leerling of leerkracht) en klassen. Een leerling in een klas zetten koppelt hem aan de leerkracht van die klas. Wie al in een klas zat, behoudt zijn oorspronkelijke datum; in een nieuwe klas telt het vanaf nu (de leerkracht ziet enkel toetsen van na het lid worden, net als bij lid worden met een klascode).
+- **Nieuw wachtwoord** (enkel bij eigen accounts; stelt meteen een leesbaar wachtwoord voor) en **Verwijderen**.
+- **Klassen**: alle klassen met leerkracht, klascode en aantal leerlingen. Onderaan maak je een klas voor een leerkracht (die moet eerst de rol leerkracht hebben); zet er daarna leerlingen in met **Bewerken**, of geef hen de klascode.
 
 *Instellingen* (`#/beheer/instellingen`, pas geladen als je het tabblad opent)
 - Claude API-sleutel, GitHub-token, repository, branch en de logins (client ID en secret per dienst; voor Smartschool ook het adres van de school). Geheimen staan enkel op de server en worden alleen gemaskeerd getoond. Bij elke login staat de redirect URI die je bij de registratie moet opgeven.
